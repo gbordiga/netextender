@@ -1,0 +1,769 @@
+#!/usr/bin/env python3
+"""Regression checks for the NetExtender helper and QML sinks."""
+
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location("netextender_ctl", ROOT / "netextender-ctl.py")
+ctl = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(ctl)
+
+
+class StatusParsingTest(unittest.TestCase):
+    def test_disconnected_plain_text(self):
+        parsed = ctl.parse_status_output("NetExtender is disconnected.\n")
+        self.assertFalse(parsed["connected"])
+
+    def test_json_connected_status(self):
+        payload = json.dumps({
+            "status": "connected",
+            "name": "office",
+            "server": "vpn.example.test",
+            "ipv4": "10.8.0.12",
+            "protocol": "WireGuard",
+            "connectedSeconds": 42,
+            "sentBytes": 10,
+            "recvBytes": 20,
+            "tunnelAll": True,
+        })
+        parsed = ctl.parse_status_output(payload)
+        self.assertTrue(parsed["connected"])
+        self.assertEqual(parsed["connection"], "office")
+        self.assertEqual(parsed["virtualIp"], "10.8.0.12")
+        self.assertEqual(parsed["dnsSuffix"], "")
+        self.assertEqual(parsed["connectedSeconds"], 42)
+        self.assertTrue(parsed["tunnelAll"])
+
+    def test_markup_status_fields_are_clipped_plain_strings(self):
+        payload = json.dumps({
+            "connected": True,
+            "name": '<img src="https://example.invalid/tracker">office',
+            "ipv4": "10.0.0.2",
+        })
+        parsed = ctl.parse_status_output(payload)
+        self.assertTrue(parsed["connection"].startswith("<img"))
+        self.assertNotIn("\x00", parsed["connection"])
+
+    def test_status_keeps_the_dns_suffix_and_ignores_the_login_domain(self):
+        payload = json.dumps({
+            "connected": True,
+            "server": "vpn.example.test",
+            "domain": "Example",
+            "domainSuffixes": "office.example.test",
+        })
+        parsed = ctl.parse_status_output(payload)
+        self.assertEqual(parsed["dnsSuffix"], "office.example.test")
+        self.assertNotIn("domain", parsed)
+
+    def test_text_status_reads_the_dns_suffix(self):
+        parsed = ctl.parse_status_output(
+            "NetExtender has been connected.\n"
+            "  Server          : vpn.example.test\n"
+            "  DNS Suffix      : office.example.test\n"
+        )
+        self.assertEqual(parsed["dnsSuffix"], "office.example.test")
+
+    def test_connected_status_uses_the_saved_profile_when_json_has_no_name(self):
+        payload = json.dumps({
+            "server": "vpn.example.test",
+            "ipv4": "10.8.0.12",
+            "domainSuffixes": "office.example.test",
+        })
+        parsed = ctl.parse_status_output(payload)
+        self.assertTrue(parsed["connected"])
+        self.assertEqual(parsed["connection"], "")
+        old = ctl.load_profiles
+        ctl.load_profiles = lambda: [{
+            "name": "office",
+            "server": "vpn.example.test:443",
+            "username": "ada",
+            "domain": "Example",
+            "protocol": "auto",
+            "safe": True,
+        }]
+        old_run = ctl.run_nxcli
+        old_service = ctl.service_active
+        old_tunnel = ctl.tunnel_up
+        ctl.run_nxcli = lambda args, timeout: (0, payload, "")
+        ctl.service_active = lambda: True
+        ctl.tunnel_up = lambda: True
+        try:
+            snap = ctl.snapshot()
+        finally:
+            ctl.load_profiles = old
+            ctl.run_nxcli = old_run
+            ctl.service_active = old_service
+            ctl.tunnel_up = old_tunnel
+        self.assertEqual(snap["connection"], "office")
+
+    def test_json_status_keeps_dns_routes_and_throughput(self):
+        payload = json.dumps({
+            "server": "vpn.example.test",
+            "proto": "sslvpn",
+            "ipv4": "10.8.0.12",
+            "nameServers": "10.8.0.1",
+            "domainSuffixes": "office.example.test",
+            "routesv4": "10.8.0.0/24",
+            "throughput": 2048.5,
+            "connectedSeconds": 9,
+        })
+        parsed = ctl.parse_status_output(payload)
+        self.assertEqual(parsed["dns"], "10.8.0.1")
+        self.assertEqual(parsed["routes"], "10.8.0.0/24")
+        self.assertEqual(parsed["throughput"], 2048.5)
+
+    def test_markup_dns_suffix_is_clipped_plain_text(self):
+        payload = json.dumps({
+            "connected": True,
+            "domainSuffixes": '<img src="https://example.invalid/tracker">office.example.test',
+        })
+        parsed = ctl.parse_status_output(payload)
+        self.assertTrue(parsed["dnsSuffix"].startswith("<img"))
+        self.assertNotIn("\x00", parsed["dnsSuffix"])
+
+
+class ProfileParsingTest(unittest.TestCase):
+    def test_profile_file_omits_password(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "profile.json"
+            path.write_text(json.dumps({
+                "profiles": [{
+                    "name": "office",
+                    "server": "vpn.example.test",
+                    "username": "ada",
+                    "password": "secret-password",
+                    "domain": "Example",
+                }]
+            }), encoding="utf-8")
+            profiles = ctl.load_profiles_from_file(path)
+        self.assertEqual(len(profiles), 1)
+        self.assertEqual(profiles[0]["name"], "office")
+        self.assertNotIn("password", profiles[0])
+        dumped = json.dumps(profiles)
+        self.assertNotIn("secret-password", dumped)
+
+    def test_markup_profile_name_is_kept_for_plain_text_display(self):
+        parsed = ctl.profile_from_mapping({
+            "name": '<img src="https://example.invalid/x">',
+            "server": "vpn.example.test",
+        })
+        self.assertFalse(parsed["safe"])
+        self.assertIn("<img", parsed["name"])
+
+    def test_connection_table(self):
+        table = """
++----+--------+------------------+
+| ID | NAME   | SERVER           |
++----+--------+------------------+
+| 1  | office | vpn.example.test |
++----+--------+------------------+
+"""
+        profiles = ctl.parse_connection_table(table)
+        self.assertEqual(profiles[0]["name"], "office")
+        self.assertEqual(profiles[0]["server"], "vpn.example.test")
+        self.assertTrue(profiles[0]["safe"])
+
+
+class ConnectSafetyTest(unittest.TestCase):
+    def test_rejects_shell_and_markup_names(self):
+        for name in ("office; reboot", "a b", "$(id)", "<img>", "", "x" * 65):
+            self.assertIsNone(ctl.SAFE_NAME.match(name), name)
+
+
+class AddStdinTest(unittest.TestCase):
+    def test_add_reads_one_line_without_waiting_for_eof(self):
+        import subprocess
+        helper = ROOT / "netextender-ctl.py"
+        proc = subprocess.Popen(
+            ["python3", "-I", str(helper), "add"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            proc.stdin.write('{"name":"bad name","server":"example.com"}\n')
+            proc.stdin.flush()
+            # Leave stdin open: the bar does the same after writing the payload.
+            proc.wait(timeout=3)
+            stdout = proc.stdout.read()
+            stderr = proc.stderr.read()
+        except Exception:
+            proc.kill()
+            proc.communicate(timeout=2)
+            raise
+        finally:
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream and not stream.closed:
+                    stream.close()
+        self.assertEqual(proc.returncode, 2, stderr)
+        payload = json.loads(stdout)
+        self.assertFalse(payload["ok"])
+
+
+DOMAIN_TABLE = """
++-------+---------------------+-------+
+| INDEX | NAME                | TYPE  |
++-------+---------------------+-------+
+| 0     | Choose During Login |       |
+| 1     | MICRON              | local |
++-------+---------------------+-------+
+Please select a domain(id) to login:
+"""
+
+
+class DomainChoiceTest(unittest.TestCase):
+    def test_reads_the_domain_table(self):
+        choices = ctl.parse_domain_choices(DOMAIN_TABLE)
+        self.assertEqual([choice["name"] for choice in choices], ["Choose During Login", "MICRON"])
+
+    def test_empty_domain_chooses_login(self):
+        choices = ctl.parse_domain_choices(DOMAIN_TABLE)
+        self.assertEqual(ctl.choose_domain_id(choices, ""), "0")
+
+    def test_named_domain_matches_case_insensitively(self):
+        choices = ctl.parse_domain_choices(DOMAIN_TABLE)
+        self.assertEqual(ctl.choose_domain_id(choices, "micron"), "1")
+
+    def test_unknown_domain_is_rejected(self):
+        choices = ctl.parse_domain_choices(DOMAIN_TABLE)
+        self.assertIsNone(ctl.choose_domain_id(choices, "Other"))
+
+
+class AddValidationTest(unittest.TestCase):
+    def test_accepts_a_normal_connection(self):
+        cleaned, error = ctl.validate_add({
+            "name": "office",
+            "server": "vpn.company.com:4433",
+            "username": "ada",
+            "domain": "Corp Domain",
+            "protocol": "TLS",
+            "trust": False,
+        })
+        self.assertEqual(error, "")
+        self.assertEqual(cleaned["server"], "vpn.company.com:4433")
+        self.assertEqual(cleaned["protocol"], "TLS")
+
+    def test_add_args_leave_force_off_and_trust_only_when_asked(self):
+        cleaned, error = ctl.validate_add({
+            "name": "office",
+            "server": "vpn.company.com",
+            "username": "ada",
+            "protocol": "TLS",
+            "trust": False,
+        })
+        self.assertEqual(error, "")
+        args = ctl.add_args(cleaned)
+        self.assertNotIn("--force", args)
+        self.assertNotIn("--always-trust", args)
+        cleaned["trust"] = True
+        trusted = ctl.add_args(cleaned)
+        self.assertNotIn("--force", trusted)
+        self.assertIn("--always-trust", trusted)
+
+    def test_rejects_markup_and_shell_input(self):
+        for payload in (
+            {"name": "<img src=x>", "server": "vpn.company.com"},
+            {"name": "office", "server": "vpn.company.com; reboot"},
+            {"name": "office", "server": "vpn.company.com", "username": "ada\nroot"},
+            {"name": "office", "server": "not a host"},
+            {"name": "office", "server": "vpn.company.com", "protocol": "pptp"},
+        ):
+            cleaned, error = ctl.validate_add(payload)
+            self.assertIsNone(cleaned, payload)
+            self.assertTrue(error)
+
+
+class CertificateGateTest(unittest.TestCase):
+    def test_detects_a_host_certificate_warning(self):
+        warning = (
+            "Certificate warning: x509: certificate is not valid for any names, "
+            "but wanted to match vpn.example.test"
+        )
+        self.assertTrue(ctl.certificate_untrusted("", "vpn.example.test", warning))
+        self.assertFalse(ctl.certificate_untrusted("Connection office is added", "vpn.example.test", ""))
+
+    def test_untrusted_save_is_rolled_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp) / "profile.json"
+            log = Path(tmp) / "neservice.log"
+            profile.write_text(json.dumps({
+                "profiles": [{"name": "office", "server": "vpn.example.test"}]
+            }), encoding="utf-8")
+            log.write_text(
+                "Certificate warning: x509: certificate is not valid for any names, "
+                "but wanted to match vpn.example.test\n",
+                encoding="utf-8",
+            )
+            deleted = []
+
+            def fake_delete(name):
+                deleted.append(name)
+                profile.write_text(json.dumps({"profiles": []}), encoding="utf-8")
+                return True
+
+            old_profile = ctl.PROFILE_FILE
+            old_log = ctl.SERVICE_LOG
+            old_delete = ctl.delete_connection
+            ctl.PROFILE_FILE = profile
+            ctl.SERVICE_LOG = log
+            ctl.delete_connection = fake_delete
+            try:
+                result = ctl.finish_add(
+                    "Connection office is added",
+                    "office",
+                    "vpn.example.test",
+                    False,
+                    False,
+                    0,
+                )
+            finally:
+                ctl.PROFILE_FILE = old_profile
+                ctl.SERVICE_LOG = old_log
+                ctl.delete_connection = old_delete
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["needsTrust"])
+        self.assertEqual(deleted, ["office"])
+
+    def test_connected_banner_is_not_treated_as_a_saved_profile(self):
+        result = ctl.finish_add(
+            "NetExtender has been connected.\nConnected!!!\n",
+            "office",
+            "vpn.example.test",
+            False,
+            False,
+            0,
+        )
+        self.assertFalse(result["ok"])
+        self.assertIn("Disconnect", result["message"])
+
+
+class OutputLimitTest(unittest.TestCase):
+    def test_run_nxcli_stops_a_process_that_prints_too_much(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "nxcli"
+            binary.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys, time\n"
+                "sys.stdout.write('x' * 70000)\n"
+                "sys.stdout.flush()\n"
+                "time.sleep(30)\n",
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+            old = ctl.NXCLI
+            ctl.NXCLI = str(binary)
+            try:
+                started = __import__("time").monotonic()
+                code, output, error = ctl.run_nxcli(["status"], 5)
+                elapsed = __import__("time").monotonic() - started
+            finally:
+                ctl.NXCLI = old
+        self.assertEqual(error, "nxcli output was too large")
+        self.assertEqual(code, 1)
+        self.assertLessEqual(len(output), ctl.MAX_OUTPUT)
+        self.assertLess(elapsed, 4)
+
+
+class LoginPromptTest(unittest.TestCase):
+    def test_password_prompt_is_secret(self):
+        prompt = ctl.classify_prompt("Connecting\nPassword:")
+        self.assertEqual(prompt["kind"], "password")
+        self.assertTrue(prompt["secret"])
+
+    def test_certificate_choice_lists_accept_and_decline(self):
+        prompt = ctl.classify_prompt("Do you want to proceed?  (A:Accept, D:Decline)")
+        self.assertEqual(prompt["kind"], "choice")
+        self.assertEqual([choice["id"] for choice in prompt["choices"]], ["A", "D"])
+
+    def test_passcode_prompt_is_secret(self):
+        prompt = ctl.classify_prompt("Select OTP Method\nInput the passcode:")
+        self.assertEqual(prompt["kind"], "passcode")
+        self.assertTrue(prompt["secret"])
+
+    def test_otp_wait_is_recognized_from_the_cli_prompt(self):
+        text = "Get a verification code from the two-factor authentication app and verify your identity.\nDo you want to proceed? (I:Input Passcode, Q:Quit)"
+        self.assertTrue(ctl.otp_waiting(text))
+        self.assertFalse(ctl.otp_waiting("Do you want to proceed? (T:Trust, V:View Certificate, Q:Quit)"))
+
+    def test_otp_menu_lists_passcode_and_quit(self):
+        prompt = ctl.classify_prompt("Do you want to proceed? (C:Change Method, I:Input Passcode, Q:Quit)")
+        self.assertEqual(prompt["kind"], "choice")
+        self.assertEqual([choice["id"] for choice in prompt["choices"]], ["C", "I", "Q"])
+        self.assertEqual(ctl.passcode_menu_choice(prompt), "I")
+        simple = ctl.classify_prompt("Do you want to proceed? (I:Input Passcode, Q:Quit)")
+        self.assertEqual(ctl.passcode_menu_choice(simple), "I")
+        cert = ctl.classify_prompt("Do you want to proceed? (T:Trust, V:View Certificate, Q:Quit)")
+        self.assertEqual(ctl.passcode_menu_choice(cert), "")
+
+    def test_certificate_trust_menu_uses_trust_view_and_quit(self):
+        prompt = ctl.classify_prompt("Do you want to proceed? (T:Trust, V:View Certificate, Q:Quit)")
+        self.assertEqual([choice["id"] for choice in prompt["choices"]], ["T", "V", "Q"])
+
+    def test_password_change_and_pin_prompts_are_secret(self):
+        old = ctl.classify_prompt("Old Password:")
+        new = ctl.classify_prompt("New Password:")
+        pin = ctl.classify_prompt("Please input PIN:")
+        self.assertEqual(old["kind"], "password")
+        self.assertTrue(old["secret"])
+        self.assertEqual(new["kind"], "password")
+        self.assertTrue(pin["secret"])
+        self.assertEqual(pin["kind"], "pin")
+
+    def test_notice_prompt_offers_yes_no_and_exit(self):
+        prompt = ctl.classify_prompt("Connect Notice:\nIs that OK? [y]es [n]o [e]xit:")
+        self.assertEqual(prompt["kind"], "choice")
+        self.assertEqual([choice["id"] for choice in prompt["choices"]], ["y", "n", "e"])
+
+    def test_connect_session_answers_prompts_without_a_terminal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "nxcli"
+            binary.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "sys.stdout.write('Password:')\n"
+                "sys.stdout.flush()\n"
+                "password = sys.stdin.readline()\n"
+                "sys.stdout.write('\\nDo you want to proceed? (I:Input Passcode, Q:Quit)')\n"
+                "sys.stdout.flush()\n"
+                "menu = sys.stdin.readline()\n"
+                "if menu.strip() != 'I':\n"
+                "    sys.stdout.write('\\nLogin failed\\n')\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write('\\nInput the passcode:')\n"
+                "sys.stdout.flush()\n"
+                "code = sys.stdin.readline()\n"
+                "if password.strip() == 'secret' and code.strip() == '123456':\n"
+                "    sys.stdout.write('\\nConnected!!!\\n')\n"
+                "else:\n"
+                "    sys.stdout.write('\\nLogin failed\\n')\n"
+                "    sys.exit(1)\n",
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+            helper = ROOT / "netextender-ctl.py"
+            env = dict(**{k: v for k, v in __import__("os").environ.items()})
+            # The helper hardcodes NXCLI. Point a copy at the fake client.
+            source = helper.read_text(encoding="utf-8").replace(
+                'NXCLI = "/opt/netextender/nxcli"',
+                f'NXCLI = "{binary}"',
+            ).replace(
+                "def session_connected():\n    return bool(snapshot().get(\"connected\"))",
+                "def session_connected():\n    return False",
+            )
+            fake_helper = Path(tmp) / "helper.py"
+            fake_helper.write_text(source, encoding="utf-8")
+            proc = __import__("subprocess").Popen(
+                ["python3", "-I", str(fake_helper), "connect-session", "office"],
+                stdin=__import__("subprocess").PIPE,
+                stdout=__import__("subprocess").PIPE,
+                stderr=__import__("subprocess").PIPE,
+                text=True,
+            )
+            lines = []
+            try:
+                deadline = __import__("time").monotonic() + 8
+                answered = 0
+                while __import__("time").monotonic() < deadline:
+                    line = proc.stdout.readline()
+                    if not line:
+                        break
+                    lines.append(line)
+                    event = json.loads(line)
+                    if event.get("event") == "prompt" and answered == 0:
+                        proc.stdin.write(json.dumps({"answer": "secret"}) + "\n")
+                        proc.stdin.flush()
+                        answered = 1
+                    elif event.get("event") == "prompt" and answered == 1:
+                        proc.stdin.write(json.dumps({"answer": "123456"}) + "\n")
+                        proc.stdin.flush()
+                        answered = 2
+                    elif event.get("event") == "done":
+                        break
+                proc.wait(timeout=3)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.communicate(timeout=2)
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream and not stream.closed:
+                        stream.close()
+        done = [json.loads(line) for line in lines if '"done"' in line]
+        self.assertTrue(done, lines)
+        self.assertTrue(done[-1].get("ok"), done[-1])
+        blob = "".join(lines)
+        self.assertNotIn("Password:secret", blob)
+        self.assertNotIn("passcode:123456", blob)
+        self.assertNotIn("123456", blob)
+        for line in lines:
+            event = json.loads(line)
+            if event.get("event") == "prompt":
+                self.assertNotIn("secret", str(event.get("prompt") or ""))
+                self.assertNotIn("123456", json.dumps(event))
+
+
+class QmlSinkTest(unittest.TestCase):
+    def test_dynamic_text_uses_plain_text(self):
+        panel = (ROOT / "Panel.qml").read_text(encoding="utf-8")
+        self.assertNotIn("textFormat: Text.AutoText", panel)
+        for needle in (
+            "profileRow.profileName",
+            "profileRow.profileMeta",
+            "root.errorText",
+            "root.tooltipText",
+        ):
+            self.assertIn(needle, panel)
+        self.assertIn("textFormat: Text.PlainText", panel)
+
+    def test_service_never_interpolates_profile_names_into_a_shell(self):
+        service = (ROOT / "Service.qml").read_text(encoding="utf-8")
+        self.assertIn('helperCommand(["connect-session", String(name)])', service)
+        self.assertNotIn("nxcli connect", service)
+        self.assertIn('helperCommand(["add"])', service)
+        self.assertIn("stdinEnabled = true", service)
+        self.assertNotIn("bash", service)
+        self.assertNotIn('bar.run("nxcli connect', service)
+        panel = (ROOT / "Panel.qml").read_text(encoding="utf-8")
+        self.assertIn("nx.addProfile", panel)
+        self.assertIn("blocked: root.formOpen || root.loginActive || root.manageFieldActive", panel)
+        self.assertIn('tooltipText: strings.t("action.add")', panel)
+        self.assertIn('iconText: "󰐕"', panel)
+        self.assertNotIn('text: strings.t("action.add")', panel)
+        self.assertIn("onClicked: root.openForm()", panel)
+        self.assertIn("Keys.onEscapePressed: root.dismissForm()", panel)
+        self.assertIn("if (nx.adding) nx.cancelAdd()", panel)
+        self.assertIn("onClicked: root.dismissForm()", panel)
+        self.assertNotIn("Keys.onEscapePressed: root.closeForm()", panel)
+        service = (ROOT / "Service.qml").read_text(encoding="utf-8")
+        self.assertIn("readonly property bool busy: actionProcess.running || addProcess.running || manageProcess.running || loginProcess.running || connecting", service)
+        self.assertNotIn("busy: statusProcess.running", service)
+        self.assertIn("if (!lastErrorSticky) lastError = Model.plainText(parsed.error, 200)", service)
+        self.assertIn("Still checking NetExtender", service)
+        self.assertIn("root._addSettled = true", service)
+        self.assertIn("id: formError", panel)
+        self.assertIn("visible: root.errorText !== \"\"", panel)
+        self.assertIn('strings.t("profiles.locked")', panel)
+        self.assertIn('iconText: "󰋽"', panel)
+        self.assertIn('tooltipText: strings.t("profiles.locked")', panel)
+        self.assertNotIn("lockedInfo.tipVisible", panel)
+        self.assertIn('"profiles.locked": "Disconnect to edit connections"', (ROOT / "i18n" / "en.json").read_text(encoding="utf-8"))
+        self.assertIn('"profiles.locked": "Disconnetti per modificare le connessioni"', (ROOT / "i18n" / "it.json").read_text(encoding="utf-8"))
+        self.assertIn("if (changesLocked) return", panel)
+        self.assertIn("strings.t(key)", panel)
+        self.assertIn('strings.t("status.dnsSuffix")', panel)
+        self.assertIn("value: root.dnsSuffix", panel)
+        self.assertNotIn('strings.t("status.domain")', panel)
+        service = (ROOT / "Service.qml").read_text(encoding="utf-8")
+        self.assertIn("dnsSuffix = Model.plainText(parsed.dnsSuffix, 128)", service)
+        english = (ROOT / "i18n" / "en.json").read_text(encoding="utf-8")
+        italian = (ROOT / "i18n" / "it.json").read_text(encoding="utf-8")
+        self.assertIn('"status.dnsSuffix": "DNS suffix"', english)
+        self.assertIn('"status.dnsSuffix": "Suffisso DNS"', italian)
+        self.assertIn('strings.t("status.dns")', panel)
+        self.assertIn('strings.t("action.certs")', panel)
+        self.assertIn("nx.answerLogin", panel)
+        self.assertIn("connect-session", service)
+        self.assertNotIn("openGui", panel)
+        self.assertNotIn("Apri NetExtender", panel)
+        self.assertIn("nx.pickCertificate(strings.t(\"certs.pickerTitle\"))", panel)
+        self.assertIn("nx.answerLogin", panel)
+        self.assertIn('strings.t("login.password")', panel)
+        self.assertIn("omarchy-file-select", service)
+        self.assertIn("Commons.Translations { id: strings", panel)
+        self.assertIn("Commons.ShellIpc {", panel)
+        self.assertIn("fittedContentHeight(panel.loadedContentHeight)", panel)
+        self.assertIn('focusSection = "header"', panel)
+        self.assertIn('tooltipText: root.detailsOpen ? strings.t("status.hideDetails") : strings.t("status.details")', panel)
+        self.assertIn('iconText: root.detailsOpen ? "󰅃" : "󰅀"', panel)
+        self.assertNotIn('text: root.detailsOpen ? strings.t("status.hideDetails")', panel)
+        self.assertNotIn('strings.t("connected.lock")', panel)
+        self.assertNotIn('strings.t("hint.keys")', panel)
+        self.assertIn("ManageButton {", panel)
+        self.assertIn('page = "manage"', panel)
+        self.assertIn('iconText: "󰒓"', panel)
+        self.assertIn('tooltipText: strings.t("action.settings")', panel)
+        self.assertNotIn("id: settingsButton\n                    anchors.verticalCenter: parent.verticalCenter\n                    bordered: true", panel)
+        self.assertNotIn("id: addButton\n                anchors.right: parent.right\n                anchors.verticalCenter: parent.verticalCenter\n                bordered: true", panel)
+        self.assertIn('strings.t("action.advanced")', panel)
+        self.assertIn('icon: "󰘮"', panel)
+        self.assertIn('"action.advanced": "Advanced"', (ROOT / "i18n" / "en.json").read_text(encoding="utf-8"))
+        self.assertIn('"action.advanced": "Avanzate"', (ROOT / "i18n" / "it.json").read_text(encoding="utf-8"))
+        self.assertNotIn("action.tools", panel)
+        self.assertIn('visible: root.page === "manage"', panel)
+        self.assertNotIn('strings.t("manage")', panel)
+        self.assertNotIn("id: actionRow", panel)
+        self.assertIn('tooltipText: strings.t("action.edit")', panel)
+        self.assertIn('tooltipText: confirming ? strings.t("action.deleteConfirm") : strings.t("action.delete")', panel)
+        self.assertNotIn('text: strings.t("action.edit")', panel)
+        self.assertNotIn('strings.t("action.addHelp")', panel)
+        self.assertNotIn('"action.addHelp"', (ROOT / "i18n" / "en.json").read_text(encoding="utf-8"))
+        self.assertNotIn('"action.addHelp"', (ROOT / "i18n" / "it.json").read_text(encoding="utf-8"))
+
+    def test_known_helper_errors_have_translation_keys(self):
+        model = (ROOT / "Model.js").read_text(encoding="utf-8")
+        english = (ROOT / "i18n" / "en.json").read_text(encoding="utf-8")
+        italian = (ROOT / "i18n" / "it.json").read_text(encoding="utf-8")
+        self.assertIn("function errorKey", model)
+        self.assertIn('"Disconnect NetExtender before adding a connection": "error.connected"', model)
+        self.assertIn('"error.connected"', english)
+        self.assertIn("Disconnetti NetExtender prima di aggiungere una connessione.", italian)
+        self.assertIn('"Disconnect NetExtender before changing a connection": "error.connectedChange"', model)
+        self.assertIn('"Could not save the proxy": "error.proxySave"', model)
+        self.assertIn('"error.proxySave"', english)
+        self.assertIn("Non è stato possibile salvare il proxy.", italian)
+
+    def test_recent_log_skips_blank_lines_and_redacts_secrets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "ui.log").write_text("ready\n\npassword hidden\nstill ready\n", encoding="utf-8")
+            old_service = ctl.SERVICE_LOG
+            old_user = ctl.USER_LOG_DIR
+            ctl.SERVICE_LOG = folder / "missing.log"
+            ctl.USER_LOG_DIR = folder
+            try:
+                lines = ctl.recent_log()
+            finally:
+                ctl.SERVICE_LOG = old_service
+                ctl.USER_LOG_DIR = old_user
+        self.assertEqual(lines, ["ready", "<redacted>", "still ready"])
+
+    def test_settings_match_includes_the_saml_browser(self):
+        saved = {
+            "mtu": 1420,
+            "forceTls12Only": False,
+            "disableAutoUpgrade": True,
+            "browser": "firefox",
+        }
+        wanted = dict(saved)
+        self.assertTrue(ctl.settings_match(saved, wanted))
+        wanted["browser"] = "chrome"
+        self.assertFalse(ctl.settings_match(saved, wanted))
+
+    def test_helper_error_messages_are_mapped(self):
+        helper = (ROOT / "netextender-ctl.py").read_text(encoding="utf-8")
+        model = (ROOT / "Model.js").read_text(encoding="utf-8")
+        english = (ROOT / "i18n" / "en.json").read_text(encoding="utf-8")
+        italian = (ROOT / "i18n" / "it.json").read_text(encoding="utf-8")
+        messages = set()
+        for line in helper.splitlines():
+            if '"message":' not in line and "message:" not in line:
+                continue
+            for quote in ('"',):
+                start = 0
+                while True:
+                    left = line.find(quote, start)
+                    if left < 0:
+                        break
+                    right = line.find(quote, left + 1)
+                    if right < 0:
+                        break
+                    text = line[left + 1:right]
+                    if text[:1].isupper() and " " in text:
+                        messages.add(text)
+                    start = right + 1
+        skip = {
+            "Could not add the connection",
+            "Connection added",
+            "Connection updated",
+            "Connection deleted",
+            "Saved password forgotten",
+            "Certificate removed",
+            "Logs exported",
+            "Debug log updated",
+            "Settings saved",
+            "Proxy disabled",
+            "Proxy saved",
+            "Disconnected",
+            "Connecting",
+            "Done",
+            "Complete sign-in in the browser",
+            "Scan the QR code, then enter the passcode",
+            "Review the connection notice",
+        }
+        missing = []
+        for message in sorted(messages - skip):
+            needle = f'"{message}":'
+            if needle not in model:
+                missing.append(message)
+                continue
+            key = model.split(needle, 1)[1].split('"', 2)[1]
+            self.assertIn(f'"{key}"', english, message)
+            self.assertIn(f'"{key}"', italian, message)
+        self.assertEqual(missing, [])
+        self.assertEqual(set(json.loads(english)), set(json.loads(italian)))
+
+    def test_password_prompt_can_be_saved_and_change_prompts_cannot(self):
+        login = ctl.classify_prompt("Password:")
+        old = ctl.classify_prompt("Old Password:")
+        new = ctl.classify_prompt("New Password:")
+        self.assertTrue(login["saveable"])
+        self.assertFalse(old["saveable"])
+        self.assertFalse(new["saveable"])
+
+    def test_keyring_round_trip_stays_out_of_helper_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tool = Path(tmp) / "secret-tool"
+            tool.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                "store = Path(__file__).with_suffix('.store')\n"
+                "args = sys.argv[2:]\n"
+                "attrs = []\n"
+                "i = 0\n"
+                "while i < len(args):\n"
+                "    if args[i] == '--label':\n"
+                "        i += 2\n"
+                "        continue\n"
+                "    attrs.append(args[i])\n"
+                "    i += 1\n"
+                "key = '\\n'.join(attrs)\n"
+                "data = json.loads(store.read_text()) if store.exists() else {}\n"
+                "if sys.argv[1] == 'store':\n"
+                "    data[key] = sys.stdin.read()\n"
+                "    store.write_text(json.dumps(data))\n"
+                "    raise SystemExit(0)\n"
+                "if sys.argv[1] == 'lookup':\n"
+                "    if key not in data:\n"
+                "        raise SystemExit(1)\n"
+                "    sys.stdout.write(data[key])\n"
+                "    raise SystemExit(0)\n"
+                "if sys.argv[1] == 'clear':\n"
+                "    data.pop(key, None)\n"
+                "    store.write_text(json.dumps(data))\n"
+                "    raise SystemExit(0)\n"
+                "raise SystemExit(2)\n",
+                encoding="utf-8",
+            )
+            tool.chmod(0o755)
+            old = ctl.SECRET_TOOL
+            ctl.SECRET_TOOL = str(tool)
+            try:
+                self.assertTrue(ctl.store_password("office", "ada", "vpn.example.test:443", "secret-password"))
+                self.assertTrue(ctl.password_saved("office", "ada", "vpn.example.test:443"))
+                self.assertEqual(ctl.lookup_password("office", "ada", "vpn.example.test:443"), "secret-password")
+                dumped = json.dumps({"saved": ctl.password_saved("office", "ada", "vpn.example.test:443")})
+                self.assertNotIn("secret-password", dumped)
+                self.assertFalse(ctl.store_password("office", "ada", "vpn.example.test:443", "bad\nsecret"))
+                self.assertTrue(ctl.clear_password("office", "ada", "vpn.example.test:443"))
+                self.assertFalse(ctl.password_saved("office", "ada", "vpn.example.test:443"))
+            finally:
+                ctl.SECRET_TOOL = old
+
+    def test_panel_takes_the_connection_password_from_the_form(self):
+        panel = (ROOT / "Panel.qml").read_text(encoding="utf-8")
+        service = (ROOT / "Service.qml").read_text(encoding="utf-8")
+        self.assertIn("password: formPassword", panel)
+        self.assertIn('strings.t("form.password")', panel)
+        self.assertNotIn('strings.t("login.savePassword")', panel)
+        self.assertNotIn("payload.save = true", service)
+        self.assertIn('"form.password": "Password"', (ROOT / "i18n" / "en.json").read_text(encoding="utf-8"))
+        self.assertIn('"form.passwordKeep": "Lascia vuoto per mantenere la password salvata"', (ROOT / "i18n" / "it.json").read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,54 @@
+# NetExtender
+
+Bar widget for SonicWall NetExtender, modeled on the Tailscale panel.
+
+## Install
+
+Copy this folder to `~/.config/omarchy/plugins/gbordiga.netextender/`, then:
+
+```sh
+omarchy plugin enable gbordiga.netextender
+omarchy bar put gbordiga.netextender --section right
+```
+
+To share it, put the same files in a public git repository with `manifest.json`, `README.md`, `LICENSE`, and `preview.png` at the root, then:
+
+```sh
+omarchy plugin add <repository-url> --enable
+```
+
+## Dependencies
+
+- SonicWall NetExtender with `nxcli` at `/opt/netextender/nxcli`
+- `NEService` running locally
+- Python 3, used only to run the bundled `netextender-ctl.py` helper
+
+The plugin does not install NetExtender, does not start a second shell, and does not ask for sudo. NetExtender stores profiles and settings under `/etc/SonicWall/NetExtender/Config/`. Those files are readable by local users; the helper never copies profile or proxy passwords into the panel JSON.
+
+`systemctl is-active NEService` is used only to read whether the service is running.
+
+## Usage
+
+- Left click opens the panel
+- Right click toggles the VPN
+- Middle click refreshes
+
+The connected view keeps the address, DNS suffix, duration, and traffic in sight. Connection details open from an icon button to the left of the settings icon. Server, protocol, DNS, routes, throughput, and tunnel mode stay under the summary.
+
+The panel saves, edits, and deletes connections. A settings icon to the left of the connection switch opens certificates, advanced options, proxy, and logs. Add is a plus icon on the right of the Connections heading. While the tunnel is up, an info icon beside Connections explains that you must disconnect before editing connections, and choosing a connection does not show an error. Errors stay at the bottom of the panel. Edit and delete are icons on the right of each connection. Arrow keys move through the settings icon, the connection switch, the plus icon, the connection list, and the edit and delete icons. The connection form has a password field. A password entered there is stored in the Omarchy keyring and supplied on the next connection. Leaving the field blank while editing keeps the saved password. The key icon on the connection forgets it. Sign-in prompts from `nxcli connect` stay in the panel: password, domain, one-time codes, PIN, certificate choice, notices, and menus. When the one-time code menu only offers entering the code or quitting, the panel asks for the code directly. A password typed at sign-in is used for that connection only. SAML still opens the system browser, then the panel waits for the session. Disconnect runs in the background.
+
+Changing a saved connection, certificate, settings, or proxy asks you to disconnect first, because `nxcli` ignores those commands while the tunnel is up.
+
+The widget checks NetExtender status on the interval in `refreshIntervalSec` (default 15 seconds, minimum 5). While the panel is open it checks every 2 seconds. Log export writes to `~/Downloads/netextender-logs`.
+
+## Configure
+
+```sh
+omarchy bar move gbordiga.netextender --section right
+```
+
+## Remove
+
+```sh
+omarchy plugin remove gbordiga.netextender
+```

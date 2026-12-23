@@ -1,0 +1,1752 @@
+import QtQuick
+import QtQuick.Controls
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+import "Model.js" as Model
+
+Panel {
+  id: root
+  moduleName: "gbordiga.netextender"
+  ipcTarget: "gbordiga.netextender"
+  manageIpc: false
+
+  readonly property Item panelFlick: panel.loadedContent ? panel.loadedContent.panelFlick : null
+  readonly property Item profileColumn: panel.loadedContent ? panel.loadedContent.profileColumn : null
+  readonly property Item addButton: panel.loadedContent ? panel.loadedContent.addButton : null
+  readonly property Item formError: panel.loadedContent ? panel.loadedContent.formError : null
+  readonly property Item manageColumn: panel.loadedContent ? panel.loadedContent.manageColumn : null
+
+  // Look-tool overrides: `omarchy agent look plugin … --set preview=true --set previewActive=true`
+  property bool preview: false
+  property bool previewActive: false
+
+  property string focusSection: "header"
+  property int profileIndex: 0
+  property int manageIndex: 0
+  property string actionFocus: "edit"
+  property bool cursorActive: false
+  property bool formOpen: false
+  property bool detailsOpen: false
+  property bool manageFieldActive: false
+  property string page: "main"
+  property string formMode: "add"
+  property string formName: ""
+  property string formServer: ""
+  property string formUsername: ""
+  property string formDomain: ""
+  property string formPassword: ""
+  property bool formPasswordSaved: false
+  property string formProtocol: "Auto"
+  property bool formTrust: false
+  property bool deleteArmed: false
+  property string loginAnswer: ""
+  property string certPassword: ""
+  property string pendingCertPath: ""
+  property int settingsMtu: 1420
+  property bool settingsTls: false
+  property bool settingsUpgrade: false
+  property string settingsBrowser: "default"
+  property bool proxyEnabled: false
+  property string proxyServer: ""
+  property string proxyUser: ""
+  property string proxyPassword: ""
+  property string proxyBypass: ""
+  readonly property var protocolChoices: ["Auto", "WireGuard", "TLS", "DTLS"]
+  readonly property var manageTargets: ["certs", "settings", "proxy", "logs"]
+  readonly property bool settingsHasCursor: cursorActive && focusSection === "settings"
+  readonly property bool detailsHasCursor: cursorActive && focusSection === "details"
+
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
+  readonly property color dim: Qt.darker(foreground, 1.55)
+  readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
+  readonly property bool installed: preview ? true : nx.installed
+  readonly property bool service: preview ? true : nx.service
+  readonly property bool active: preview ? previewActive : nx.active
+  readonly property bool busy: preview ? false : nx.busy
+  readonly property var profiles: preview ? previewProfiles : nx.profiles
+  readonly property string connection: preview && previewActive ? "office" : nx.connection
+  readonly property string server: preview && previewActive ? "vpn.example.test" : nx.server
+  readonly property string dnsSuffix: preview && previewActive ? "office.example.test" : nx.dnsSuffix
+  readonly property string virtualIp: preview && previewActive ? "10.8.0.12" : nx.virtualIp
+  readonly property string virtualIp6: preview ? "" : nx.virtualIp6
+  readonly property string dns: preview && previewActive ? "10.8.0.1" : nx.dns
+  readonly property string routes: preview && previewActive ? "10.8.0.0/24" : nx.routes
+  readonly property string routes6: preview ? "" : nx.routes6
+  readonly property real throughput: preview && previewActive ? 2048 : nx.throughput
+  readonly property bool tunnelAll: preview ? false : nx.tunnelAll
+  readonly property bool loginActive: preview ? false : nx.loginActive
+  readonly property string protocol: preview && previewActive ? "WireGuard" : nx.protocol
+  readonly property int connectedSeconds: preview && previewActive ? 754 : nx.connectedSeconds
+  readonly property int sentBytes: preview && previewActive ? 1258291 : nx.sentBytes
+  readonly property int recvBytes: preview && previewActive ? 8847360 : nx.recvBytes
+  readonly property string lastError: preview ? "" : nx.lastError
+  readonly property bool changesLocked: !preview && nx.connected
+  readonly property string errorText: {
+    var key = Model.errorKey(lastError)
+    if (key !== "") return strings.t(key)
+    return Model.plainText(lastError, 200)
+  }
+  readonly property var previewProfiles: [
+    { name: "office", server: "vpn.example.test", username: "ada", domain: "Example", protocol: "Auto", safe: true }
+  ]
+  readonly property color barIconColor: active ? barForeground : Qt.darker(barForeground, 1.55)
+  readonly property color iconColor: active ? foreground : dim
+  readonly property bool headerHasCursor: cursorActive && focusSection === "header" && installed
+  readonly property string toggleHint: active ? strings.t("toggle.disconnect") : strings.t("toggle.connect")
+  readonly property string heroMeta: {
+    if (!installed) return strings.t("meta.missing")
+    if (!service) return strings.t("meta.stopped")
+    if (nx.connecting && !preview) return strings.t("meta.connecting")
+    if (active && connection !== "") return strings.t("meta.connectedTo").arg(connection)
+    return active ? strings.t("meta.connected") : strings.t("meta.disconnected")
+  }
+  readonly property string tooltipText: {
+    if (!installed) return strings.t("tooltip.missing")
+    return Model.tooltip({
+      installed: installed,
+      connected: active,
+      connection: connection,
+      virtualIp: virtualIp
+    }, strings.t("tooltip.connected"), strings.t("tooltip.disconnected"))
+  }
+
+  function cursorOrder() {
+    var order = ["header"]
+    order.push("add")
+    if (profiles.length > 0) {
+      order.push("profiles")
+      order.push("actions")
+    }
+    return order
+  }
+
+  function ensureCursor() {
+    if (formOpen) return
+    if (profiles.length === 0) {
+      if (focusSection === "profiles" || focusSection === "actions") focusSection = "add"
+      profileIndex = 0
+    } else {
+      if (profileIndex >= profiles.length) profileIndex = Math.max(0, profiles.length - 1)
+      if (profileIndex < 0) profileIndex = 0
+    }
+    if (manageIndex < 0) manageIndex = 0
+    if (manageIndex >= manageTargets.length) manageIndex = manageTargets.length - 1
+    if (!active && focusSection === "details") focusSection = "header"
+    if (page === "manage") focusSection = "manage"
+  }
+
+  function moveCursor(dx, dy) {
+    if (formOpen) return
+    cursorActive = true
+    ensureCursor()
+    if (page === "manage") {
+      focusSection = "manage"
+      if (dy === 0) return
+      manageIndex = Math.max(0, Math.min(manageTargets.length - 1, manageIndex + dy))
+      scrollCursorIntoView()
+      return
+    }
+    if (dx !== 0) {
+      if (focusSection === "actions") {
+        var saved = selectedProfile() && selectedProfile().passwordSaved === true
+        if (dx > 0) {
+          if (actionFocus === "edit") actionFocus = saved ? "forget" : "delete"
+          else if (actionFocus === "forget") actionFocus = "delete"
+        } else if (dx < 0) {
+          if (actionFocus === "delete") actionFocus = saved ? "forget" : "edit"
+          else if (actionFocus === "forget") actionFocus = "edit"
+        }
+        return
+      }
+      if (focusSection === "header" && dx < 0) {
+        focusSection = "settings"
+        return
+      }
+      if (focusSection === "settings" && dx > 0) {
+        focusSection = "header"
+        return
+      }
+      if (focusSection === "settings" && dx < 0 && active) {
+        focusSection = "details"
+        return
+      }
+      if (focusSection === "details" && dx > 0) {
+        focusSection = "settings"
+        return
+      }
+      return
+    }
+    if (dy === 0) return
+    if (focusSection === "settings" || focusSection === "details") focusSection = "header"
+    if (focusSection === "profiles") {
+      if (dy < 0 && profileIndex === 0) {
+        focusSection = "add"
+        scrollCursorIntoView()
+        return
+      }
+      if (dy > 0 && profileIndex >= profiles.length - 1) {
+        focusSection = "actions"
+        actionFocus = "edit"
+        scrollCursorIntoView()
+        return
+      }
+      profileIndex = Math.max(0, Math.min(profiles.length - 1, profileIndex + dy))
+      scrollCursorIntoView()
+      return
+    }
+    var order = cursorOrder()
+    var current = order.indexOf(focusSection)
+    if (current < 0) current = 0
+    var next = Math.max(0, Math.min(order.length - 1, current + dy))
+    focusSection = order[next]
+    if (focusSection === "profiles" && order[current] !== "actions") profileIndex = dy > 0 ? 0 : Math.max(0, profiles.length - 1)
+    if (focusSection === "actions") actionFocus = "edit"
+    scrollCursorIntoView()
+  }
+
+  function setHeaderCursor() {
+    cursorActive = true
+    focusSection = "header"
+    if (panelFlick) panelFlick.contentY = 0
+  }
+
+  function requestDelete() {
+    var profile = selectedProfile()
+    if (!profile) return
+    if (changesLocked) {
+      nx.showActionError("Disconnect NetExtender before changing a connection")
+      return
+    }
+    if (!deleteArmed) {
+      deleteArmed = true
+      return
+    }
+    deleteArmed = false
+    nx.deleteProfile(profile.name)
+  }
+
+  function activateCursor() {
+    if (formOpen) {
+      submitForm()
+      return
+    }
+    ensureCursor()
+    if (page === "manage") {
+      openPage(manageTargets[manageIndex])
+      return
+    }
+    if (focusSection === "settings") openManageMenu()
+    else if (focusSection === "header") toggleVpn()
+    else if (focusSection === "details") detailsOpen = !detailsOpen
+    else if (focusSection === "profiles") connectSelected()
+    else if (focusSection === "actions" && actionFocus === "delete") requestDelete()
+    else if (focusSection === "actions" && actionFocus === "forget") forgetSelectedPassword()
+    else if (focusSection === "actions") openEdit()
+    else if (focusSection === "add") openForm()
+  }
+
+  function openForm() {
+    if (changesLocked) {
+      nx.showActionError("Disconnect NetExtender before adding a connection")
+      return
+    }
+    formMode = "add"
+    page = "main"
+    formOpen = true
+    formTrust = false
+    formName = ""
+    formServer = ""
+    formUsername = ""
+    formDomain = ""
+    formPassword = ""
+    formPasswordSaved = false
+    formProtocol = "Auto"
+    cursorActive = false
+    nx.needsTrust = false
+    nx.clearActionError()
+    Qt.callLater(function() {
+      if (panel.loadedContent && panel.loadedContent.nameField)
+        panel.loadedContent.nameField.forceActiveFocus()
+    })
+  }
+
+  function openEdit() {
+    var profile = selectedProfile()
+    if (!profile) return
+    if (changesLocked) {
+      nx.showActionError("Disconnect NetExtender before changing a connection")
+      return
+    }
+    formMode = "edit"
+    page = "main"
+    formOpen = true
+    formName = String(profile.name || "")
+    formServer = String(profile.server || "")
+    formUsername = String(profile.username || "")
+    formDomain = String(profile.domain || "")
+    formPassword = ""
+    formPasswordSaved = profile.passwordSaved === true
+    formProtocol = String(profile.protocol || "Auto")
+    if (formProtocol === "auto") formProtocol = "Auto"
+    formTrust = false
+    cursorActive = false
+    nx.clearActionError()
+    Qt.callLater(function() {
+      if (panel.loadedContent && panel.loadedContent.serverField)
+        panel.loadedContent.serverField.forceActiveFocus()
+    })
+  }
+
+  function openManageMenu() {
+    if (formOpen || loginActive) return
+    page = "manage"
+    formOpen = false
+    deleteArmed = false
+    cursorActive = true
+    focusSection = "manage"
+    manageFieldActive = false
+    certPassword = ""
+    pendingCertPath = ""
+    proxyPassword = ""
+    nx.actionStatus = ""
+    nx.exportedPath = ""
+    nx.clearActionError()
+    nx.refreshManage()
+    if (panelFlick) panelFlick.contentY = 0
+    Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
+  }
+
+  function openPage(next) {
+    page = next
+    formOpen = false
+    deleteArmed = false
+    cursorActive = false
+    nx.actionStatus = ""
+    nx.exportedPath = ""
+    nx.clearActionError()
+    nx.refreshManage()
+    if (next === "settings" || next === "proxy") loadManageFields()
+  }
+
+  function loadManageFields() {
+    var settings = nx.manageSettings || ({})
+    settingsMtu = parseInt(String(settings.mtu || 1420), 10) || 1420
+    settingsTls = settings.forceTls12Only === true
+    settingsUpgrade = settings.disableAutoUpgrade === true
+    settingsBrowser = String(settings.browser || "default")
+    var proxy = settings.proxy || ({})
+    proxyEnabled = proxy.enabled === true
+    proxyServer = proxy.server ? (String(proxy.server) + (proxy.port ? (":" + proxy.port) : "")) : ""
+    proxyUser = String(proxy.username || "")
+    proxyBypass = String(proxy.bypass || "")
+    proxyPassword = ""
+  }
+
+  function syncManageFocus() {
+    var content = panel.loadedContent
+    manageFieldActive = !!(content && (
+      (content.certPathField && content.certPathField.activeFocus)
+      || (content.certPasswordField && content.certPasswordField.activeFocus)
+      || (content.settingsMtuField && content.settingsMtuField.activeFocus)
+      || (content.settingsBrowserField && content.settingsBrowserField.activeFocus)
+      || (content.proxyServerField && content.proxyServerField.activeFocus)
+      || (content.proxyUserField && content.proxyUserField.activeFocus)
+      || (content.proxyPasswordField && content.proxyPasswordField.activeFocus)
+      || (content.proxyBypassField && content.proxyBypassField.activeFocus)
+    ))
+  }
+
+  function closePage() {
+    manageFieldActive = false
+    deleteArmed = false
+    certPassword = ""
+    pendingCertPath = ""
+    proxyPassword = ""
+    nx.actionStatus = ""
+    nx.exportedPath = ""
+    if (page !== "manage" && manageTargets.indexOf(page) >= 0) {
+      openManageMenu()
+      return
+    }
+    page = "main"
+    focusSection = "settings"
+    cursorActive = true
+    Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
+  }
+
+  function closeForm() {
+    formOpen = false
+    formTrust = false
+    formPassword = ""
+    formPasswordSaved = false
+    nx.needsTrust = false
+    Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
+  }
+
+  function dismissForm() {
+    if (nx.adding) nx.cancelAdd()
+    nx.clearActionError()
+    closeForm()
+  }
+
+  function submitForm() {
+    if (nx.adding || nx.managing) return
+    var fields = {
+      name: formName,
+      server: formServer,
+      username: formUsername,
+      domain: formDomain,
+      protocol: formProtocol,
+      trust: formTrust || nx.needsTrust,
+      password: formPassword
+    }
+    if (formMode === "edit") nx.editProfile(fields)
+    else nx.addProfile(fields)
+  }
+
+  function submitLogin() {
+    if (!nx.loginActive) return
+    nx.answerLogin(loginAnswer)
+    loginAnswer = ""
+  }
+
+  function forgetSelectedPassword() {
+    var profile = selectedProfile()
+    if (!profile || profile.passwordSaved !== true) return
+    nx.forgetPassword(profile.name)
+  }
+
+  function loginMessage() {
+    if (nx.loginInfo === "browser") return strings.t("login.browser")
+    if (nx.loginInfo === "qr") return strings.t("login.qr")
+    if (nx.loginInfo === "notice") return strings.t("login.notice")
+    if (nx.loginKind === "password") return strings.t("login.password")
+    if (nx.loginKind === "passcode") return strings.t("login.passcode")
+    if (nx.loginKind === "pin") return strings.t("login.pin")
+    if (nx.loginKind === "username") return strings.t("login.username")
+    if (nx.loginKind === "domain" || nx.loginKind === "domainChoice") return strings.t("login.domain")
+    if (nx.loginKind === "cert") return strings.t("login.cert")
+    if (nx.loginKind === "choice") return strings.t("login.choice")
+    if (nx.loginPrompt !== "") return nx.loginPrompt
+    return strings.t("login.waiting")
+  }
+
+  function choiceLabel(choice) {
+    var label = String((choice && choice.label) || "")
+    var lower = label.toLowerCase()
+    if (lower === "accept" || lower === "trust") return strings.t("login.accept")
+    if (lower === "decline") return strings.t("login.decline")
+    if (lower === "quit" || lower === "exit") return strings.t("login.quit")
+    if (lower === "yes") return strings.t("login.yes")
+    if (lower === "no") return strings.t("login.no")
+    if (lower.indexOf("input passcode") >= 0) return strings.t("login.passcode")
+    if (lower.indexOf("change method") >= 0) return strings.t("login.changeMethod")
+    if (lower.indexOf("refresh qr") >= 0) return strings.t("login.refreshQr")
+    if (lower.indexOf("view certificate") >= 0) return strings.t("login.viewCert")
+    if (lower.indexOf("backup") >= 0) return strings.t("login.backup")
+    if (lower.indexOf("short message") >= 0) return strings.t("login.sms")
+    if (lower.indexOf("email") >= 0) return strings.t("login.email")
+    return Model.plainText(label, 40)
+  }
+
+  function throughputText() {
+    return strings.t("status.throughputValue").arg(Model.formatBytes(root.throughput, Commons.I18n.formatNumber))
+  }
+
+  function trafficText() {
+    return strings.t("status.trafficValue")
+      .arg(Model.formatBytes(root.sentBytes, Commons.I18n.formatNumber))
+      .arg(Model.formatBytes(root.recvBytes, Commons.I18n.formatNumber))
+  }
+
+  function selectedProfile() {
+    if (profiles.length === 0) return null
+    return profiles[Math.max(0, Math.min(profileIndex, profiles.length - 1))]
+  }
+
+  function connectSelected() {
+    if (changesLocked) return
+    var profile = selectedProfile()
+    if (!profile) {
+      openForm()
+      return
+    }
+    if (profile.safe === false) {
+      nx.showActionError(strings.t("error.unsafe"))
+      return
+    }
+    if (!opened) open()
+    nx.connectProfile(profile.name)
+  }
+
+  function toggleVpn() {
+    if (!installed || busy) return
+    if (active) {
+      nx.disconnectVpn()
+      return
+    }
+    if (profiles.length === 1 && profiles[0] && profiles[0].safe !== false) {
+      if (!opened) open()
+      nx.connectProfile(profiles[0].name)
+      return
+    }
+    if (!opened) open()
+    else if (profiles.length > 0) {
+      cursorActive = true
+      focusSection = "profiles"
+      profileIndex = 0
+    } else {
+      openForm()
+    }
+  }
+
+  function scrollItemIntoView(item) {
+    if (!panelFlick || !item) return
+    Qt.callLater(function() {
+      if (!item) return
+      var margin = Style.space(6)
+      var point = item.mapToItem(panelFlick.contentItem, 0, 0)
+      var top = point.y
+      var bottom = top + item.height
+      var viewTop = panelFlick.contentY
+      var viewBottom = viewTop + panelFlick.height
+      var maxY = Math.max(0, panelFlick.contentHeight - panelFlick.height)
+      if (top < viewTop + margin) panelFlick.contentY = Math.max(0, top - margin)
+      else if (bottom > viewBottom - margin) panelFlick.contentY = Math.min(maxY, bottom + margin - panelFlick.height)
+    })
+  }
+
+  function scrollCursorIntoView() {
+    if (focusSection === "profiles" && profileColumn && profileIndex >= 0 && profileIndex < profileColumn.children.length) {
+      scrollItemIntoView(profileColumn.children[profileIndex])
+    } else if (focusSection === "actions" && profileColumn && profileIndex >= 0 && profileIndex < profileColumn.children.length) {
+      scrollItemIntoView(profileColumn.children[profileIndex])
+    } else if (focusSection === "add") {
+      scrollItemIntoView(addButton)
+    } else if (page === "manage" && manageColumn && manageIndex >= 0 && manageIndex < manageColumn.children.length) {
+      scrollItemIntoView(manageColumn.children[manageIndex])
+    }
+  }
+
+  implicitWidth: button.implicitWidth
+  implicitHeight: button.implicitHeight
+
+  onOpenedChanged: if (opened) {
+    cursorActive = false
+    focusSection = "header"
+    profileIndex = 0
+    manageIndex = 0
+    actionFocus = "edit"
+    detailsOpen = false
+    deleteArmed = false
+    if (panelFlick) panelFlick.contentY = 0
+    if (!nx.connecting && !nx.loginActive) nx.clearActionError()
+    nx.panelOpen = true
+    nx.refresh()
+    nx.refreshManage()
+    Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
+  } else {
+    nx.panelOpen = false
+    if (nx.adding) nx.cancelAdd()
+    if (nx.loginActive) nx.cancelLogin()
+    formOpen = false
+    page = "main"
+    detailsOpen = false
+  }
+  onProfileIndexChanged: {
+    deleteArmed = false
+    scrollCursorIntoView()
+  }
+
+  Service {
+    id: nx
+    settings: root.settings
+    panelOpen: root.opened
+  }
+
+  Connections {
+    target: nx
+    function onProfilesChanged() { root.ensureCursor() }
+    function onAddFinished(ok) {
+      if (ok) {
+        root.formName = ""
+        root.formServer = ""
+        root.formUsername = ""
+        root.formDomain = ""
+        root.formPassword = ""
+        root.formProtocol = "Auto"
+        root.closeForm()
+      } else {
+        if (nx.needsTrust) root.formTrust = true
+        Qt.callLater(function() {
+          if (root.formError) root.scrollItemIntoView(root.formError)
+        })
+      }
+    }
+    function onManageFinished(ok, kind) {
+      if (ok && kind === "edit") root.closeForm()
+      if (ok && (kind === "settings" || kind === "proxy")) root.loadManageFields()
+      if (ok && kind === "cert-add") {
+        root.certPassword = ""
+        root.pendingCertPath = ""
+      }
+    }
+    function onLoginActiveChanged() {
+      if (nx.loginActive && !root.opened) root.open()
+      if (nx.loginActive) {
+        root.page = "main"
+        root.formOpen = false
+        Qt.callLater(function() {
+          if (panel.loadedContent && panel.loadedContent.loginField)
+            panel.loadedContent.loginField.forceActiveFocus()
+        })
+      }
+    }
+    function onManageSettingsChanged() {
+      if (root.page === "settings" || root.page === "proxy") root.loadManageFields()
+    }
+    function onCertificateChosen(path) {
+      root.pendingCertPath = String(path || "")
+    }
+  }
+
+  Commons.ShellIpc {
+    target: root.ipcTarget
+    function open(): void { root.open() }
+    function close(): void { root.close() }
+    function show(): void { root.open() }
+    function hide(): void { root.close() }
+    function toggle(): void { root.toggle() }
+    function refresh(): string { nx.refresh(); return "ok" }
+    function connectVpn(): string { root.toggleVpn(); return "ok" }
+    function disconnectVpn(): string { nx.disconnectVpn(); return "ok" }
+    function status(): string { return nx.statusText }
+    function addForm(): string { root.open(); root.openForm(); return "ok" }
+  }
+
+  BarIconButton {
+    id: button
+    anchors.fill: parent
+    bar: root.bar
+    tooltipText: root.tooltipText
+    iconComponent: Component {
+      Item {
+        Text {
+          anchors.centerIn: parent
+          textFormat: Text.PlainText
+          text: "󰖂"
+          color: root.barIconColor
+          opacity: root.active ? 1.0 : 0.62
+          font.family: root.fontFamily
+          font.pixelSize: button.iconSize
+        }
+      }
+    }
+    onPressed: function(buttonCode) {
+      if (buttonCode === Qt.RightButton) root.toggleVpn()
+      else if (buttonCode === Qt.MiddleButton) nx.refresh()
+      else root.toggle()
+    }
+  }
+
+  KeyboardPanel {
+    id: panel
+    anchorItem: button
+    owner: root
+    bar: root.bar
+    open: root.opened
+    focusTarget: panel.loadedContent
+    contentWidth: panel.fittedContentWidth(Style.space(420))
+    contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
+
+    content: PanelKeyCatcher {
+      id: keyCatcher
+      property alias panelFlick: panelFlick
+      property alias profileColumn: profileColumn
+      property alias manageColumn: manageColumn
+      property alias nameField: nameField
+      property alias serverField: serverField
+      property alias passwordField: passwordField
+      property alias addButton: addButton
+      property alias formError: formError
+      property alias loginField: loginField
+      property alias certPathField: certPathField
+      property alias certPasswordField: certPasswordField
+      property alias settingsMtuField: settingsMtuField
+      property alias settingsBrowserField: settingsBrowserField
+      property alias proxyServerField: proxyServerField
+      property alias proxyUserField: proxyUserField
+      property alias proxyPasswordField: proxyPasswordField
+      property alias proxyBypassField: proxyBypassField
+      implicitHeight: column.implicitHeight
+      anchors.fill: parent
+      blocked: root.formOpen || root.loginActive || root.manageFieldActive
+      onMoveRequested: function(dx, dy) {
+        if (root.formOpen || root.loginActive) return
+        if (root.page !== "main" && root.page !== "manage") return
+        if (root.page === "manage") {
+          if (!root.cursorActive) { root.cursorActive = true; root.focusSection = "manage"; return }
+          root.moveCursor(dx, dy)
+          return
+        }
+        if (!root.cursorActive) { root.cursorActive = true; return }
+        root.moveCursor(dx, dy)
+      }
+      onActivateRequested: if (root.cursorActive || root.formOpen || root.page === "manage") root.activateCursor()
+      onCloseRequested: {
+        if (root.loginActive) nx.cancelLogin()
+        else if (root.formOpen) root.dismissForm()
+        else if (root.page !== "main") root.closePage()
+        else root.close()
+      }
+      onTabRequested: function(direction) { if (!root.formOpen && !root.loginActive && root.page === "main") root.switchPanel(direction) }
+      Flickable {
+        id: panelFlick
+        anchors.fill: parent
+        contentWidth: width
+        contentHeight: column.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
+        interactive: contentHeight > height
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+        Column {
+          id: column
+          width: panelFlick.width
+          spacing: Style.space(12)
+
+          Item {
+            id: header
+            width: parent.width
+            implicitHeight: hero.implicitHeight
+            readonly property bool ringVisible: root.headerHasCursor
+            readonly property bool settingsRing: root.settingsHasCursor
+            readonly property bool detailsRing: root.detailsHasCursor
+            function focusHero() { root.setHeaderCursor() }
+            function focusSettings() {
+              root.cursorActive = true
+              root.focusSection = "settings"
+            }
+            function focusDetails() {
+              root.cursorActive = true
+              root.focusSection = "details"
+            }
+
+            PanelHero {
+              id: hero
+              width: parent.width
+              title: strings.t("title")
+              meta: root.heroMeta
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              iconOpacity: root.active ? 1.0 : 0.5
+              iconComponent: Component {
+                Text {
+                  textFormat: Text.PlainText
+                  text: "󰖂"
+                  color: root.iconColor
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.display
+                }
+              }
+              trailingControl: Component {
+                Row {
+                  spacing: Style.space(8)
+
+                  Button {
+                    id: detailsButton
+                    visible: root.active && root.page === "main" && !root.loginActive
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconText: root.detailsOpen ? "󰅃" : "󰅀"
+                    tooltipText: root.detailsOpen ? strings.t("status.hideDetails") : strings.t("status.details")
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    hasCursor: header.detailsRing
+                    onHovered: function(on) { if (on) header.focusDetails() }
+                    onClicked: root.detailsOpen = !root.detailsOpen
+                  }
+
+                  Button {
+                    id: settingsButton
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconText: "󰒓"
+                    tooltipText: strings.t("action.settings")
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    enabled: !root.formOpen && !root.loginActive
+                    opacity: enabled ? 1 : 0.45
+                    hasCursor: header.settingsRing
+                    onHovered: function(on) { if (on) header.focusSettings() }
+                    onClicked: {
+                      if (root.page === "manage") root.closePage()
+                      else root.openManageMenu()
+                    }
+                  }
+
+                  ToggleSwitch {
+                    id: powerSwitch
+                    visible: root.installed
+                    anchors.verticalCenter: parent.verticalCenter
+                    checked: root.active
+                    busy: root.busy
+                    hasCursor: header.ringVisible
+                    foreground: hero.foreground
+                    onHovered: function(on) { if (on) header.focusHero() }
+                    onToggled: root.toggleVpn()
+
+                    PanelToolTip {
+                      visible: powerSwitch.containsMouse
+                      text: root.toggleHint
+                      fontFamily: hero.fontFamily
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          Column {
+            visible: root.active && root.page === "main" && !root.loginActive
+            width: parent.width
+            spacing: Style.spacing.labelGap
+            InfoPair { label: strings.t("status.address"); value: root.virtualIp !== "" ? root.virtualIp : root.server }
+            InfoPair { visible: root.dnsSuffix !== ""; label: strings.t("status.dnsSuffix"); value: root.dnsSuffix }
+            InfoPair { visible: root.connectedSeconds > 0; label: strings.t("status.duration"); value: Model.formatDuration(root.connectedSeconds, Commons.I18n.formatNumber) }
+            InfoPair {
+              visible: root.sentBytes > 0 || root.recvBytes > 0
+              label: strings.t("status.traffic")
+              value: root.trafficText()
+            }
+
+            Column {
+              visible: root.detailsOpen
+              width: parent.width
+              spacing: Style.spacing.labelGap
+              InfoPair { label: strings.t("status.server"); value: root.server !== "" ? root.server : root.connection }
+              InfoPair { visible: root.protocol !== ""; label: strings.t("status.protocol"); value: root.protocol }
+              InfoPair { visible: root.virtualIp6 !== ""; label: strings.t("status.address6"); value: root.virtualIp6 }
+              InfoPair { visible: root.dns !== ""; label: strings.t("status.dns"); value: root.dns }
+              InfoPair { visible: root.routes !== ""; label: strings.t("status.routes"); value: root.routes.split(",").join(", ") }
+              InfoPair { visible: root.routes6 !== ""; label: strings.t("status.routes6"); value: root.routes6.split(",").join(", ") }
+              InfoPair { visible: root.throughput > 0; label: strings.t("status.throughput"); value: root.throughputText() }
+              InfoPair { visible: root.active; label: strings.t("status.tunnel"); value: root.tunnelAll ? strings.t("status.tunnelAll") : strings.t("status.tunnelSplit") }
+            }
+          }
+
+          PanelSeparator {
+            visible: root.page === "main" && !root.loginActive
+            foreground: root.foreground
+          }
+
+          Column {
+            visible: root.page === "main" && !root.loginActive && !root.formOpen
+            width: parent.width
+            spacing: Style.space(10)
+
+            Item {
+              width: parent.width
+              height: Math.max(profilesHeader.implicitHeight, addButton.implicitHeight)
+
+              PanelSectionHeader {
+                id: profilesHeader
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                text: strings.t("profiles")
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
+
+              Button {
+                id: lockedInfo
+                visible: root.changesLocked
+                anchors.left: profilesHeader.right
+                anchors.leftMargin: Style.space(4)
+                anchors.verticalCenter: parent.verticalCenter
+                iconText: "󰋽"
+                tooltipText: strings.t("profiles.locked")
+                foreground: root.dim
+                fontFamily: root.fontFamily
+              }
+
+              Button {
+                id: addButton
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                iconText: "󰐕"
+                tooltipText: strings.t("action.add")
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                enabled: !root.changesLocked
+                opacity: root.changesLocked ? 0.45 : 1
+                hasCursor: root.cursorActive && root.focusSection === "add"
+                onHovered: function(on) {
+                  if (!on) return
+                  root.cursorActive = true
+                  root.focusSection = "add"
+                }
+                onClicked: root.openForm()
+              }
+            }
+
+            Text {
+              visible: root.profiles.length === 0
+              width: parent.width
+              textFormat: Text.PlainText
+              text: strings.t("profiles.empty")
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              horizontalAlignment: Text.AlignHCenter
+            }
+
+            Text {
+              visible: root.profiles.length === 0 && !root.formOpen
+              width: parent.width
+              textFormat: Text.PlainText
+              text: strings.t("profiles.help")
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+              horizontalAlignment: Text.AlignHCenter
+            }
+
+            Column {
+              id: profileColumn
+              visible: root.profiles.length > 0
+              width: parent.width
+              spacing: Style.space(6)
+
+              Repeater {
+                model: root.profiles
+                ProfileRow {
+                  required property var modelData
+                  required property int index
+                  width: profileColumn.width
+                  profile: modelData
+                  rowIndex: index
+                }
+              }
+            }
+          }
+
+          Column {
+            visible: root.loginActive
+            width: parent.width
+            spacing: Style.space(8)
+
+            PanelSectionHeader {
+              text: strings.t("login.title")
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
+
+            Text {
+              width: parent.width
+              visible: nx.loginInfo !== "" || nx.loginPrompt !== ""
+              textFormat: Text.PlainText
+              text: root.loginMessage()
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.WordWrap
+            }
+
+            TextField {
+              id: loginField
+              visible: nx.loginKind !== "" && nx.loginChoices.length === 0
+              width: parent.width
+              text: root.loginAnswer
+              password: nx.loginSecret
+              placeholderText: strings.t("login.answer")
+              foreground: root.foreground
+              font.family: root.fontFamily
+              onTextChanged: root.loginAnswer = text
+              Keys.onReturnPressed: root.submitLogin()
+              Keys.onEscapePressed: nx.cancelLogin()
+            }
+
+            Column {
+              visible: nx.loginChoices.length > 0
+              width: parent.width
+              spacing: Style.space(6)
+              Repeater {
+                model: nx.loginChoices
+                Button {
+                  required property var modelData
+                  width: parent.width
+                  text: String(modelData.id) + "  " + root.choiceLabel(modelData)
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  onClicked: nx.answerLogin(String(modelData.id))
+                }
+              }
+            }
+
+            Row {
+              width: parent.width
+              spacing: Style.space(8)
+              Button {
+                visible: nx.loginKind !== "" && nx.loginChoices.length === 0
+                text: strings.t("login.continue")
+                selected: true
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                onClicked: root.submitLogin()
+              }
+              Button {
+                text: strings.t("form.cancel")
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                onClicked: nx.cancelLogin()
+              }
+            }
+          }
+
+          Column {
+            visible: root.formOpen
+            width: parent.width
+            spacing: Style.space(8)
+
+            PanelSectionHeader {
+              text: root.formMode === "edit" ? strings.t("form.editTitle") : strings.t("form.title")
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
+
+            TextField {
+              id: nameField
+              width: parent.width
+              text: root.formName
+              placeholderText: strings.t("form.name")
+              foreground: root.foreground
+              font.family: root.fontFamily
+              enabled: !nx.adding && root.formMode !== "edit"
+              onTextChanged: root.formName = text
+              Keys.onReturnPressed: serverField.forceActiveFocus()
+              Keys.onEscapePressed: root.dismissForm()
+            }
+            TextField {
+              id: serverField
+              width: parent.width
+              text: root.formServer
+              placeholderText: strings.t("form.server")
+              foreground: root.foreground
+              font.family: root.fontFamily
+              enabled: !nx.adding
+              onTextChanged: root.formServer = text
+              Keys.onReturnPressed: usernameField.forceActiveFocus()
+              Keys.onEscapePressed: root.dismissForm()
+            }
+            TextField {
+              id: usernameField
+              width: parent.width
+              text: root.formUsername
+              placeholderText: strings.t("form.username")
+              foreground: root.foreground
+              font.family: root.fontFamily
+              enabled: !nx.adding
+              onTextChanged: root.formUsername = text
+              Keys.onReturnPressed: domainField.forceActiveFocus()
+              Keys.onEscapePressed: root.dismissForm()
+            }
+            TextField {
+              id: domainField
+              width: parent.width
+              text: root.formDomain
+              placeholderText: strings.t("form.domain")
+              foreground: root.foreground
+              font.family: root.fontFamily
+              enabled: !nx.adding
+              onTextChanged: root.formDomain = text
+              Keys.onReturnPressed: passwordField.forceActiveFocus()
+              Keys.onEscapePressed: root.dismissForm()
+            }
+            TextField {
+              id: passwordField
+              width: parent.width
+              text: root.formPassword
+              password: true
+              placeholderText: root.formMode === "edit" && root.formPasswordSaved ? strings.t("form.passwordKeep") : strings.t("form.password")
+              foreground: root.foreground
+              font.family: root.fontFamily
+              enabled: !nx.adding
+              onTextChanged: root.formPassword = text
+              Keys.onReturnPressed: root.submitForm()
+              Keys.onEscapePressed: root.dismissForm()
+            }
+
+            Row {
+              width: parent.width
+              spacing: Style.space(6)
+              Repeater {
+                model: root.protocolChoices
+                Button {
+                  required property string modelData
+                  text: modelData
+                  selected: root.formProtocol === modelData
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  enabled: !nx.adding
+                  onClicked: root.formProtocol = modelData
+                }
+              }
+            }
+
+            Toggle {
+              width: parent.width
+              label: strings.t("form.trust")
+              description: nx.needsTrust ? strings.t("form.trustNeeded") : strings.t("form.trustHelp")
+              checked: root.formTrust
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              onClicked: root.formTrust = !root.formTrust
+            }
+
+            Row {
+              width: parent.width
+              spacing: Style.space(8)
+              Button {
+                text: (nx.adding || nx.managing) ? strings.t("form.saving") : strings.t("form.save")
+                selected: true
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                enabled: !nx.adding
+                onClicked: root.submitForm()
+              }
+              Button {
+                text: strings.t("form.cancel")
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                onClicked: root.dismissForm()
+              }
+            }
+          }
+
+          Column {
+            visible: root.page === "manage" && !root.loginActive
+            width: parent.width
+            spacing: Style.space(8)
+
+            Button {
+              text: strings.t("action.back")
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              onClicked: root.closePage()
+            }
+
+            PanelSectionHeader {
+              text: strings.t("action.settings")
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
+
+            Column {
+              id: manageColumn
+              width: parent.width
+              spacing: Style.space(6)
+              ManageButton { width: parent.width; label: strings.t("action.certs"); icon: "󱆈"; target: "certs"; rowIndex: 0 }
+              ManageButton { width: parent.width; label: strings.t("action.advanced"); icon: "󰘮"; target: "settings"; rowIndex: 1 }
+              ManageButton { width: parent.width; label: strings.t("action.proxy"); icon: "󰒍"; target: "proxy"; rowIndex: 2 }
+              ManageButton { width: parent.width; label: strings.t("action.logs"); icon: "󰧭"; target: "logs"; rowIndex: 3 }
+            }
+          }
+
+          Column {
+            visible: root.page !== "main" && root.page !== "manage" && !root.loginActive
+            width: parent.width
+            spacing: Style.space(8)
+
+            Button {
+              text: strings.t("action.back")
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              onClicked: root.closePage()
+            }
+
+            Column {
+              visible: root.page === "certs"
+              width: parent.width
+              spacing: Style.space(8)
+              PanelSectionHeader {
+                text: strings.t("action.certs")
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
+              Text {
+                visible: nx.certificates.length === 0
+                width: parent.width
+                textFormat: Text.PlainText
+                text: strings.t("certs.empty")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.body
+              }
+              Repeater {
+                model: nx.certificates
+                CursorSurface {
+                  id: certRow
+                  required property var modelData
+                  width: parent.width
+                  foreground: root.foreground
+                  implicitHeight: certBody.implicitHeight + Style.space(16)
+                  Column {
+                    id: certBody
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: Style.space(10)
+                    anchors.rightMargin: Style.space(10)
+                    spacing: Style.space(4)
+                    Text {
+                      width: parent.width
+                      textFormat: Text.PlainText
+                      text: Model.plainText(certRow.modelData.subject || certRow.modelData.id, 80)
+                      color: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.body
+                      elide: Text.ElideRight
+                    }
+                    Text {
+                      width: parent.width
+                      textFormat: Text.PlainText
+                      text: strings.t("certs.meta").arg(Model.plainText(certRow.modelData.issuer || "", 60)).arg(Model.plainText(certRow.modelData.expires || "", 40))
+                      color: root.dim
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      elide: Text.ElideRight
+                    }
+                    Button {
+                      text: strings.t("action.delete")
+                      foreground: root.foreground
+                      fontFamily: root.fontFamily
+                      enabled: !root.changesLocked && !nx.managing
+                      opacity: root.changesLocked ? 0.45 : 1
+                      onClicked: nx.deleteCertificate(String(certRow.modelData.id))
+                    }
+                  }
+                }
+              }
+              TextField {
+                id: certPathField
+                width: parent.width
+                text: root.pendingCertPath
+                placeholderText: strings.t("certs.path")
+                foreground: root.foreground
+                font.family: root.fontFamily
+                enabled: !root.changesLocked
+                onTextChanged: root.pendingCertPath = text
+                onActiveFocusChanged: root.syncManageFocus()
+                Keys.onEscapePressed: root.closePage()
+              }
+              Button {
+                text: strings.t("certs.choose")
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                enabled: !nx.managing && !root.changesLocked
+                opacity: root.changesLocked ? 0.45 : 1
+                onClicked: nx.pickCertificate(strings.t("certs.pickerTitle"))
+              }
+              TextField {
+                id: certPasswordField
+                width: parent.width
+                text: root.certPassword
+                password: true
+                placeholderText: strings.t("certs.password")
+                foreground: root.foreground
+                font.family: root.fontFamily
+                enabled: !root.changesLocked
+                onTextChanged: root.certPassword = text
+                onActiveFocusChanged: root.syncManageFocus()
+                Keys.onEscapePressed: root.closePage()
+              }
+              Button {
+                text: strings.t("certs.import")
+                selected: true
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                enabled: root.pendingCertPath !== "" && !nx.managing && !root.changesLocked
+                opacity: root.changesLocked ? 0.45 : 1
+                onClicked: nx.addCertificate(root.pendingCertPath, root.certPassword)
+              }
+            }
+
+            Column {
+              visible: root.page === "logs"
+              width: parent.width
+              spacing: Style.space(8)
+              PanelSectionHeader {
+                text: strings.t("action.logs")
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
+              Row {
+                spacing: Style.space(8)
+                Button {
+                  text: strings.t("logs.export")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  enabled: !nx.managing
+                  onClicked: nx.exportLogs()
+                }
+                Button {
+                  text: (nx.manageSettings.debugOn === true) ? strings.t("logs.debugOff") : strings.t("logs.debugOn")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  enabled: !nx.managing
+                  onClicked: nx.setDebugLog(nx.manageSettings.debugOn !== true)
+                }
+              }
+              Text {
+                visible: nx.exportedPath !== ""
+                width: parent.width
+                textFormat: Text.PlainText
+                text: strings.t("logs.exported").arg(nx.exportedPath)
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WrapAnywhere
+              }
+              Text {
+                visible: nx.logLines.length === 0
+                width: parent.width
+                textFormat: Text.PlainText
+                text: strings.t("logs.empty")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.body
+              }
+              Column {
+                visible: nx.logLines.length > 0
+                width: parent.width
+                spacing: Style.space(4)
+                Repeater {
+                  model: nx.logLines
+                  Text {
+                    required property string modelData
+                    width: parent.width
+                    textFormat: Text.PlainText
+                    text: Model.plainText(modelData, 180)
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    wrapMode: Text.Wrap
+                  }
+                }
+              }
+            }
+
+            Column {
+              visible: root.page === "settings"
+              width: parent.width
+              spacing: Style.space(8)
+              PanelSectionHeader {
+                text: strings.t("action.advanced")
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
+              FieldCaption { text: strings.t("settings.mtu") }
+              TextField {
+                id: settingsMtuField
+                width: parent.width
+                text: String(root.settingsMtu)
+                placeholderText: strings.t("settings.mtuHint")
+                foreground: root.foreground
+                font.family: root.fontFamily
+                enabled: !root.changesLocked
+                opacity: root.changesLocked ? 0.45 : 1
+                onTextChanged: root.settingsMtu = parseInt(text, 10) || 0
+                onActiveFocusChanged: root.syncManageFocus()
+                Keys.onEscapePressed: root.closePage()
+              }
+              Toggle {
+                width: parent.width
+                label: strings.t("settings.tls")
+                checked: root.settingsTls
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                enabled: !root.changesLocked
+                opacity: root.changesLocked ? 0.45 : 1
+                onClicked: if (!root.changesLocked) root.settingsTls = !root.settingsTls
+              }
+              Toggle {
+                width: parent.width
+                label: strings.t("settings.upgrade")
+                checked: root.settingsUpgrade
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                enabled: !root.changesLocked
+                opacity: root.changesLocked ? 0.45 : 1
+                onClicked: if (!root.changesLocked) root.settingsUpgrade = !root.settingsUpgrade
+              }
+              FieldCaption { text: strings.t("settings.browser") }
+              TextField {
+                id: settingsBrowserField
+                width: parent.width
+                text: root.settingsBrowser
+                placeholderText: strings.t("settings.browser")
+                foreground: root.foreground
+                font.family: root.fontFamily
+                enabled: !root.changesLocked
+                opacity: root.changesLocked ? 0.45 : 1
+                onTextChanged: root.settingsBrowser = text
+                onActiveFocusChanged: root.syncManageFocus()
+                Keys.onEscapePressed: root.closePage()
+              }
+              Button {
+                text: nx.managing ? strings.t("form.saving") : strings.t("form.save")
+                selected: true
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                enabled: !nx.managing && !root.changesLocked
+                opacity: root.changesLocked ? 0.45 : 1
+                onClicked: nx.saveSettings({
+                  mtu: root.settingsMtu,
+                  forceTls12Only: root.settingsTls,
+                  disableAutoUpgrade: root.settingsUpgrade,
+                  browser: root.settingsBrowser
+                })
+              }
+            }
+
+            Column {
+              visible: root.page === "proxy"
+              width: parent.width
+              spacing: Style.space(8)
+              PanelSectionHeader {
+                text: strings.t("action.proxy")
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
+              Toggle {
+                width: parent.width
+                label: strings.t("proxy.enabled")
+                checked: root.proxyEnabled
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                enabled: !root.changesLocked
+                opacity: root.changesLocked ? 0.45 : 1
+                onClicked: if (!root.changesLocked) root.proxyEnabled = !root.proxyEnabled
+              }
+              FieldCaption { text: strings.t("proxy.server") }
+              TextField {
+                id: proxyServerField
+                width: parent.width
+                text: root.proxyServer
+                placeholderText: strings.t("proxy.serverHint")
+                foreground: root.foreground
+                font.family: root.fontFamily
+                enabled: !root.changesLocked
+                opacity: root.changesLocked ? 0.45 : 1
+                onTextChanged: root.proxyServer = text
+                onActiveFocusChanged: root.syncManageFocus()
+                Keys.onEscapePressed: root.closePage()
+              }
+              FieldCaption { text: strings.t("proxy.user") }
+              TextField {
+                id: proxyUserField
+                width: parent.width
+                text: root.proxyUser
+                placeholderText: strings.t("proxy.user")
+                foreground: root.foreground
+                font.family: root.fontFamily
+                enabled: !root.changesLocked
+                opacity: root.changesLocked ? 0.45 : 1
+                onTextChanged: root.proxyUser = text
+                onActiveFocusChanged: root.syncManageFocus()
+                Keys.onEscapePressed: root.closePage()
+              }
+              FieldCaption { text: strings.t("proxy.password") }
+              TextField {
+                id: proxyPasswordField
+                width: parent.width
+                text: root.proxyPassword
+                password: true
+                placeholderText: strings.t("proxy.password")
+                foreground: root.foreground
+                font.family: root.fontFamily
+                enabled: !root.changesLocked
+                opacity: root.changesLocked ? 0.45 : 1
+                onTextChanged: root.proxyPassword = text
+                onActiveFocusChanged: root.syncManageFocus()
+                Keys.onEscapePressed: root.closePage()
+              }
+              FieldCaption { text: strings.t("proxy.bypass") }
+              TextField {
+                id: proxyBypassField
+                width: parent.width
+                text: root.proxyBypass
+                placeholderText: strings.t("proxy.bypass")
+                foreground: root.foreground
+                font.family: root.fontFamily
+                enabled: !root.changesLocked
+                opacity: root.changesLocked ? 0.45 : 1
+                onTextChanged: root.proxyBypass = text
+                onActiveFocusChanged: root.syncManageFocus()
+                Keys.onEscapePressed: root.closePage()
+              }
+              Button {
+                text: nx.managing ? strings.t("form.saving") : strings.t("form.save")
+                selected: true
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                enabled: !nx.managing && !root.changesLocked
+                opacity: root.changesLocked ? 0.45 : 1
+                onClicked: nx.saveProxy({
+                  enabled: root.proxyEnabled,
+                  server: root.proxyServer,
+                  username: root.proxyUser,
+                  password: root.proxyPassword,
+                  bypass: root.proxyBypass
+                })
+              }
+            }
+          }
+
+          ErrorNotice {
+            id: formError
+            visible: root.errorText !== ""
+            width: parent.width
+            message: root.errorText
+          }
+        }
+      }
+    }
+  }
+
+  component ProfileRow: CursorSurface {
+    id: profileRow
+    property var profile: null
+    property int rowIndex: 0
+    readonly property string profileName: Model.profileLabel(profile)
+    readonly property string profileMeta: Model.profileDetail(profile)
+    readonly property bool currentProfile: root.active && root.connection !== "" && profile && String(profile.name) === root.connection
+
+    hasCursor: root.cursorActive && root.focusSection === "profiles" && root.profileIndex === rowIndex
+    current: currentProfile
+    foreground: root.foreground
+    implicitHeight: Math.max(profileContent.implicitHeight, profileActions.implicitHeight) + Style.spacing.rowPaddingX
+
+    MouseArea {
+      anchors.left: parent.left
+      anchors.top: parent.top
+      anchors.bottom: parent.bottom
+      anchors.right: profileActions.left
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onEntered: {
+        root.cursorActive = true
+        root.focusSection = "profiles"
+        if (root.profileIndex !== profileRow.rowIndex) root.deleteArmed = false
+        root.profileIndex = profileRow.rowIndex
+      }
+      onClicked: {
+        root.deleteArmed = false
+        root.profileIndex = profileRow.rowIndex
+        root.connectSelected()
+      }
+    }
+
+    Column {
+      id: profileContent
+      anchors.left: parent.left
+      anchors.right: profileActions.left
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.leftMargin: Style.space(10)
+      anchors.rightMargin: Style.space(8)
+      spacing: Style.space(1)
+
+      Text {
+        width: parent.width
+        textFormat: Text.PlainText
+        text: profileRow.profileName
+        color: root.foreground
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.body
+        font.bold: profileRow.currentProfile
+        elide: Text.ElideRight
+      }
+
+      Text {
+        visible: text !== ""
+        width: parent.width
+        textFormat: Text.PlainText
+        text: profileRow.currentProfile ? strings.t("profiles.current").arg(profileRow.profileMeta) : profileRow.profileMeta
+        color: root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        elide: Text.ElideRight
+      }
+    }
+
+    Row {
+      id: profileActions
+      anchors.right: parent.right
+      anchors.rightMargin: Style.space(6)
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: Style.space(2)
+
+      PanelActionButton {
+        visible: profileRow.profile && profileRow.profile.passwordSaved === true
+        iconText: "󰌾"
+        tooltipText: strings.t("action.forgetPassword")
+        foreground: root.foreground
+        fontFamily: root.fontFamily
+        hasCursor: root.cursorActive && root.focusSection === "actions" && root.profileIndex === profileRow.rowIndex && root.actionFocus === "forget"
+        onHovered: function(on) {
+          if (!on) return
+          root.cursorActive = true
+          root.focusSection = "actions"
+          root.actionFocus = "forget"
+          if (root.profileIndex !== profileRow.rowIndex) root.deleteArmed = false
+          root.profileIndex = profileRow.rowIndex
+        }
+        onClicked: {
+          root.deleteArmed = false
+          root.profileIndex = profileRow.rowIndex
+          root.forgetSelectedPassword()
+        }
+      }
+
+      PanelActionButton {
+        iconText: "󰏫"
+        tooltipText: strings.t("action.edit")
+        foreground: root.foreground
+        fontFamily: root.fontFamily
+        enabled: !root.changesLocked
+        hasCursor: root.cursorActive && root.focusSection === "actions" && root.profileIndex === profileRow.rowIndex && root.actionFocus === "edit"
+        onHovered: function(on) {
+          if (!on) return
+          root.cursorActive = true
+          root.focusSection = "actions"
+          root.actionFocus = "edit"
+          if (root.profileIndex !== profileRow.rowIndex) root.deleteArmed = false
+          root.profileIndex = profileRow.rowIndex
+        }
+        onClicked: {
+          root.deleteArmed = false
+          root.profileIndex = profileRow.rowIndex
+          root.openEdit()
+        }
+      }
+
+      PanelActionButton {
+        readonly property bool confirming: root.deleteArmed && root.profileIndex === profileRow.rowIndex
+        iconText: confirming ? "󰄬" : "󰆴"
+        tooltipText: confirming ? strings.t("action.deleteConfirm") : strings.t("action.delete")
+        foreground: root.foreground
+        hoverColor: confirming ? root.urgent : root.foreground
+        fontFamily: root.fontFamily
+        enabled: !root.changesLocked
+        hasCursor: root.cursorActive && root.focusSection === "actions" && root.profileIndex === profileRow.rowIndex && root.actionFocus === "delete"
+        onHovered: function(on) {
+          if (!on) return
+          root.cursorActive = true
+          root.focusSection = "actions"
+          root.actionFocus = "delete"
+          if (root.profileIndex !== profileRow.rowIndex) root.deleteArmed = false
+          root.profileIndex = profileRow.rowIndex
+        }
+        onClicked: {
+          if (root.profileIndex !== profileRow.rowIndex) root.deleteArmed = false
+          root.profileIndex = profileRow.rowIndex
+          root.requestDelete()
+        }
+      }
+    }
+  }
+
+  component ManageButton: Button {
+    id: manageButton
+    property string label: ""
+    property string icon: ""
+    property string target: ""
+    property int rowIndex: 0
+    bordered: true
+    leftAlign: true
+    text: manageButton.label
+    iconText: manageButton.icon
+    foreground: root.foreground
+    fontFamily: root.fontFamily
+    hasCursor: root.cursorActive && root.focusSection === "manage" && root.manageIndex === manageButton.rowIndex
+    onHovered: function(on) {
+      if (!on) return
+      root.cursorActive = true
+      root.focusSection = "manage"
+      root.manageIndex = manageButton.rowIndex
+    }
+    onClicked: root.openPage(manageButton.target)
+  }
+
+  component ErrorNotice: BorderSurface {
+    property string message: ""
+    width: parent ? parent.width : 0
+    radius: Style.cornerRadius
+    color: Style.normalFillFor(root.urgent)
+    borderSpec: Border.flat(root.urgent, Style.normalBorderWidth)
+    implicitHeight: noticeText.implicitHeight + Style.space(16)
+
+    Text {
+      id: noticeText
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.leftMargin: Style.space(10)
+      anchors.rightMargin: Style.space(10)
+      textFormat: Text.PlainText
+      text: parent.message
+      color: root.urgent
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+      wrapMode: Text.WordWrap
+    }
+  }
+
+  component FieldCaption: Text {
+    width: parent ? parent.width : 0
+    textFormat: Text.PlainText
+    color: root.dim
+    font.family: root.fontFamily
+    font.pixelSize: Style.font.caption
+  }
+
+  component InfoPair: Item {
+    id: infoPair
+    property string label: ""
+    property string value: ""
+    visible: value !== ""
+    width: parent.width
+    implicitHeight: Math.max(infoLabel.implicitHeight, infoValue.implicitHeight)
+
+    Text {
+      id: infoLabel
+      anchors.left: parent.left
+      anchors.top: parent.top
+      textFormat: Text.PlainText
+      text: infoPair.label
+      color: root.foreground
+      opacity: 0.6
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+    }
+    Text {
+      id: infoValue
+      anchors.left: infoLabel.right
+      anchors.leftMargin: Style.space(8)
+      anchors.right: parent.right
+      anchors.top: parent.top
+      textFormat: Text.PlainText
+      text: Model.plainText(infoPair.value, 200)
+      color: root.foreground
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+      wrapMode: Text.Wrap
+      horizontalAlignment: Text.AlignRight
+    }
+  }
+}

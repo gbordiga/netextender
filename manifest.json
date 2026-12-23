@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "gbordiga.netextender",
+  "name": "NetExtender",
+  "version": "1.1.0",
+  "author": "gbordiga",
+  "license": "MIT",
+  "description": "SonicWall NetExtender status, profiles, and connect actions in the Omarchy bar.",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "Panel.qml" },
+  "barWidget": {
+    "displayName": "NetExtender",
+    "description": "Show SonicWall VPN state, connect a saved profile, and disconnect.",
+    "category": "Network",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "refreshIntervalSec": 15
+    },
+    "schema": [
+      {
+        "key": "refreshIntervalSec",
+        "type": "integer",
+        "label": "Refresh interval (seconds)",
+        "min": 5,
+        "max": 3600,
+        "step": 5,
+        "defaultValue": 15
+      }
+    ]
+  }
+}

@@ -1,0 +1,127 @@
+function plainText(value, limit) {
+  var text = String(value || "").replace(/\u0000/g, "")
+  var max = limit === undefined ? 160 : limit
+  if (text.length > max) text = text.substring(0, max - 1) + "…"
+  return text
+}
+
+function formatBytes(value, formatNumber) {
+  var n = Number(value || 0)
+  if (!isFinite(n) || n < 0) n = 0
+  var fmt = typeof formatNumber === "function" ? formatNumber : function(v, d) {
+    return d === undefined ? String(v) : Number(v).toFixed(d)
+  }
+  if (n < 1024) return fmt(Math.round(n)) + " B"
+  if (n < 1024 * 1024) return fmt(n / 1024, 1) + " KB"
+  if (n < 1024 * 1024 * 1024) return fmt(n / (1024 * 1024), 1) + " MB"
+  return fmt(n / (1024 * 1024 * 1024), 1) + " GB"
+}
+
+function formatDuration(seconds, formatNumber) {
+  var total = Math.max(0, parseInt(String(seconds || 0), 10) || 0)
+  var fmt = typeof formatNumber === "function" ? formatNumber : function(v) { return String(v) }
+  var hours = Math.floor(total / 3600)
+  var minutes = Math.floor((total % 3600) / 60)
+  var secs = total % 60
+  if (hours > 0) return fmt(hours) + ":" + String(minutes).padStart(2, "0") + ":" + String(secs).padStart(2, "0")
+  return fmt(minutes) + ":" + String(secs).padStart(2, "0")
+}
+
+function profileLabel(profile) {
+  if (!profile) return ""
+  var name = plainText(profile.name, 64)
+  var server = plainText(profile.server, 128)
+  if (name !== "" && server !== "") return name
+  return name || server
+}
+
+function profileDetail(profile) {
+  if (!profile) return ""
+  var parts = []
+  var server = plainText(profile.server, 128)
+  var user = plainText(profile.username, 64)
+  var domain = plainText(profile.domain, 64)
+  if (server !== "") parts.push(server)
+  if (user !== "") parts.push(user)
+  if (domain !== "") parts.push(domain)
+  var cert = plainText(profile.clientCert, 64)
+  if (cert !== "") parts.push(cert)
+  return parts.join(" · ")
+}
+
+function errorKey(message) {
+  var keys = {
+    "Disconnect NetExtender before adding a connection": "error.connected",
+    "Disconnect NetExtender before changing a connection": "error.connectedChange",
+    "Disconnect NetExtender before changing settings": "error.connectedSettings",
+    "Disconnect NetExtender before changing the proxy": "error.connectedProxy",
+    "Disconnect NetExtender before changing certificates": "error.connectedCert",
+    "Disconnect NetExtender before starting another connection": "error.connectedOther",
+    "Login failed": "error.login",
+    "The saved password was rejected": "error.savedPassword",
+    "The password could not be saved in the keyring": "error.keyring",
+    "Could not forget the saved password": "error.forgetPassword",
+    "NetExtender is still waiting for the verification code": "error.pendingOtp",
+    "Login timed out": "error.loginTimeout",
+    "Login canceled": "error.loginCanceled",
+    "Login answer contains unsupported characters": "error.loginAnswer",
+    "Choose a .p12 or .pfx certificate file": "error.certFile",
+    "Certificate password contains unsupported characters": "error.certPassword",
+    "Enter a proxy server as host:port": "error.proxyServer",
+    "MTU must be a number from 1000 to 9000": "error.mtu",
+    "Could not save settings": "error.settings",
+    "Could not export logs": "error.logs",
+    "Could not change the debug log": "error.debug",
+    "That connection does not exist": "error.missingProfile",
+    "Could not update the connection": "error.edit",
+    "Could not delete the connection": "error.delete",
+    "Still checking NetExtender": "error.checking",
+    "NetExtender is not installed": "error.missing",
+    "Unsafe connection name": "error.unsafe",
+    "Saving the connection timed out": "error.timeout",
+    "Could not add the connection": "error.add",
+    "Status error": "error.status",
+    "Command failed": "error.command",
+    "The server certificate is not trusted yet": "error.trust",
+    "Invalid server address": "error.server",
+    "That connection name already exists": "error.exists",
+    "The server asked for a domain and the save timed out": "error.domainTimeout",
+    "nxcli is not installed": "error.nxcli",
+    "nxcli needs a terminal": "error.terminal",
+    "NetExtender service is not reachable": "error.service",
+    "NetExtender service is stopped": "error.stopped",
+    "timed out": "error.timeout",
+    "nxcli output was too large": "error.output",
+    "Terminal launcher is missing": "error.launcher",
+    "NetExtender GUI is missing": "error.gui",
+    "Connection details are not valid JSON": "error.details",
+    "Connection details are missing": "error.details",
+    "Use a connection name with letters, numbers, dots, dashes, or underscores": "error.name",
+    "Enter a server host name or IP address": "error.server",
+    "Username contains unsupported characters": "error.username",
+    "Password contains unsupported characters": "error.password",
+    "Domain contains unsupported characters": "error.domain",
+    "Protocol must be Auto, WireGuard, TLS, or DTLS": "error.protocol",
+    "Disconnect failed": "error.disconnect",
+    "Could not disable the proxy": "error.proxyDisable",
+    "Could not save the proxy": "error.proxySave",
+    "Could not remove the certificate": "error.certRemove",
+    "Saving settings timed out": "error.settingsTimeout",
+    "Could not create the log export folder": "error.logFolder",
+    "Browser name contains unsupported characters": "error.browser",
+    "Unknown certificate": "error.certUnknown",
+    "Unknown command": "error.commandUnknown"
+  }
+  return keys[String(message || "")] || ""
+}
+
+function tooltip(snapshot, connectedLabel, disconnectedLabel) {
+  if (!snapshot || snapshot.installed === false) return disconnectedLabel
+  if (snapshot.connected) {
+    var bits = [connectedLabel]
+    if (snapshot.connection) bits.push(plainText(snapshot.connection, 64))
+    if (snapshot.virtualIp) bits.push(plainText(snapshot.virtualIp, 64))
+    return bits.join(" · ")
+  }
+  return disconnectedLabel
+}
