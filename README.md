@@ -1,20 +1,20 @@
-# NetExtender
+# nx-vpn-panel
 
-Bar widget for SonicWall NetExtender, modeled on the Tailscale panel.
+Unofficial bar widget for SonicWall NetExtender (`nxcli`), modeled on the Tailscale panel. Not affiliated with or endorsed by SonicWall.
 
 ## Install
 
-Copy this folder to `~/.config/omarchy/plugins/gbordiga.netextender/`, then:
+Install directly from the repository:
 
 ```sh
-omarchy plugin enable gbordiga.netextender
-omarchy bar put gbordiga.netextender --section right
+omarchy plugin add https://github.com/gbordiga/netextender --enable
 ```
 
-To share it, put the same files in a public git repository with `manifest.json`, `README.md`, `LICENSE`, and `preview.png` at the root, then:
+Or copy this folder to `~/.config/omarchy/plugins/io.github.gbordiga.nx-vpn-panel/`, then:
 
 ```sh
-omarchy plugin add <repository-url> --enable
+omarchy plugin enable io.github.gbordiga.nx-vpn-panel
+omarchy bar put io.github.gbordiga.nx-vpn-panel --section right
 ```
 
 ## Dependencies
@@ -22,10 +22,11 @@ omarchy plugin add <repository-url> --enable
 - SonicWall NetExtender 10.3.6 with `nxcli` at `/opt/netextender/nxcli`
 - `NEService` running locally
 - Python 3, used only to run the bundled `netextender-ctl.py` helper
+- `secret-tool` (`libsecret`, optional), used only to store, read, and clear saved connection passwords in the keyring
 
 The plugin was tested with NetExtender 10.3.6. Another build of 10.3.6 is accepted. A different CLI version still runs, and the panel shows a warning, because the helper reads `nxcli` prompts and command output.
 
-The plugin does not install NetExtender, does not start a second shell, and does not ask for sudo. NetExtender stores profiles and settings under `/etc/SonicWall/NetExtender/Config/`. Those files are readable by local users; the helper never copies profile or proxy passwords into the panel JSON.
+The plugin does not install NetExtender, does not start a second shell, and does not require sudo. NetExtender stores profiles and settings under `/etc/SonicWall/NetExtender/Config/`. Those files are readable by local users; the helper never copies profile or proxy passwords into the panel JSON.
 
 `systemctl is-active NEService` is used only to read whether the service is running.
 
@@ -46,11 +47,11 @@ The widget checks NetExtender status on the interval in `refreshIntervalSec` (de
 ## Configure
 
 ```sh
-omarchy bar move gbordiga.netextender --section right
+omarchy bar move io.github.gbordiga.nx-vpn-panel --section right
 ```
 
 ## Remove
 
 ```sh
-omarchy plugin remove gbordiga.netextender
+omarchy plugin remove io.github.gbordiga.nx-vpn-panel
 ```

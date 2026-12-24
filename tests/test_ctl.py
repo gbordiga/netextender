@@ -77,6 +77,9 @@ class StatusParsingTest(unittest.TestCase):
         self.assertTrue(parsed["connected"])
         self.assertEqual(parsed["connection"], "")
         old = ctl.load_profiles
+        old_nxcli = ctl.NXCLI
+        old_version = ctl.cli_version
+        old_saved = ctl.password_saved
         ctl.load_profiles = lambda: [{
             "name": "office",
             "server": "vpn.example.test:443",
@@ -91,10 +94,19 @@ class StatusParsingTest(unittest.TestCase):
         ctl.run_nxcli = lambda args, timeout: (0, payload, "")
         ctl.service_active = lambda: True
         ctl.tunnel_up = lambda: True
+        ctl.cli_version = lambda: "10.3.6"
+        ctl.password_saved = lambda *args: False
         try:
-            snap = ctl.snapshot()
+            with tempfile.TemporaryDirectory() as tmp:
+                fake_nxcli = Path(tmp) / "nxcli"
+                fake_nxcli.write_text("", encoding="utf-8")
+                ctl.NXCLI = str(fake_nxcli)
+                snap = ctl.snapshot()
         finally:
             ctl.load_profiles = old
+            ctl.NXCLI = old_nxcli
+            ctl.cli_version = old_version
+            ctl.password_saved = old_saved
             ctl.run_nxcli = old_run
             ctl.service_active = old_service
             ctl.tunnel_up = old_tunnel
