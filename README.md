@@ -55,3 +55,7 @@ omarchy bar move io.github.gbordiga.nx-vpn-panel --section right
 ```sh
 omarchy plugin remove io.github.gbordiga.nx-vpn-panel
 ```
+
+## Maintenance
+
+Provided as-is on a best-effort basis. Tested with NetExtender 10.3.6; PRs and forks are welcome.
