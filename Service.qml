@@ -523,7 +523,7 @@ Item {
         if (exitCode === 0) root.applyManage(stdout)
         else if (!root._pendingManage) root.showActionError(stdout || "Command failed")
         if (root._pendingManage) {
-          var pending = root._pendingManage
+          const pending = root._pendingManage
           root._pendingManage = null
           root.startManage(pending.kind, pending.args, pending.payload)
           return

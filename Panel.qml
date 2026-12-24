@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import qs.Commons
@@ -11,11 +12,12 @@ Panel {
   ipcTarget: "io.github.gbordiga.nx-vpn-panel"
   manageIpc: false
 
-  readonly property Item panelFlick: panel.loadedContent ? panel.loadedContent.panelFlick : null
-  readonly property Item profileColumn: panel.loadedContent ? panel.loadedContent.profileColumn : null
-  readonly property Item addButton: panel.loadedContent ? panel.loadedContent.addButton : null
-  readonly property Item formError: panel.loadedContent ? panel.loadedContent.formError : null
-  readonly property Item manageColumn: panel.loadedContent ? panel.loadedContent.manageColumn : null
+  readonly property var loadedPanel: panel.loadedContent
+  readonly property var panelFlick: loadedPanel ? loadedPanel.panelFlick : null
+  readonly property var profileColumn: loadedPanel ? loadedPanel.profileColumn : null
+  readonly property var addButton: loadedPanel ? loadedPanel.addButton : null
+  readonly property var formError: loadedPanel ? loadedPanel.formError : null
+  readonly property var manageColumn: loadedPanel ? loadedPanel.manageColumn : null
 
   // Look-tool overrides: `omarchy agent look plugin … --set preview=true --set previewActive=true`
   property bool preview: false
@@ -60,10 +62,13 @@ Panel {
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
-  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
-  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
+  readonly property var barHost: bar
+  readonly property var styleFont: Style.font
+  readonly property var styleSpacing: Style.spacing
+  readonly property color foreground: barHost ? barHost.foreground : Commons.Color.foreground
+  readonly property color urgent: barHost ? barHost.urgent : Commons.Color.urgent
   readonly property color dim: Qt.darker(foreground, 1.55)
-  readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
+  readonly property string fontFamily: barHost ? barHost.fontFamily : styleFont.family
   readonly property bool installed: preview ? true : nx.installed
   readonly property bool service: preview ? true : nx.service
   readonly property bool active: preview ? previewActive : nx.active
@@ -144,7 +149,7 @@ Panel {
     if (!active && focusSection === "details") focusSection = "header"
     if (page === "manage") focusSection = "manage"
     if (actionFocus === "forget") {
-      var profile = selectedProfile()
+      const profile = selectedProfile()
       if (!profile || profile.passwordSaved !== true) actionFocus = "edit"
     }
   }
@@ -162,7 +167,7 @@ Panel {
     }
     if (dx !== 0) {
       if (focusSection === "actions") {
-        var saved = selectedProfile() && selectedProfile().passwordSaved === true
+        const saved = selectedProfile() && selectedProfile().passwordSaved === true
         if (dx > 0) {
           if (actionFocus === "forget") actionFocus = "edit"
           else if (actionFocus === "edit") actionFocus = "delete"
@@ -279,8 +284,8 @@ Panel {
     nx.needsTrust = false
     nx.clearActionError()
     Qt.callLater(function() {
-      if (panel.loadedContent && panel.loadedContent.nameField)
-        panel.loadedContent.nameField.forceActiveFocus()
+      if (loadedPanel && loadedPanel.nameField)
+        loadedPanel.nameField.forceActiveFocus()
     })
   }
 
@@ -307,8 +312,8 @@ Panel {
     nx.needsTrust = false
     nx.clearActionError()
     Qt.callLater(function() {
-      if (panel.loadedContent && panel.loadedContent.serverField)
-        panel.loadedContent.serverField.forceActiveFocus()
+      if (loadedPanel && loadedPanel.serverField)
+        loadedPanel.serverField.forceActiveFocus()
     })
   }
 
@@ -328,7 +333,7 @@ Panel {
     nx.clearActionError()
     nx.refreshManage()
     if (panelFlick) panelFlick.contentY = 0
-    Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
+    Qt.callLater(function() { if (loadedPanel) loadedPanel.forceActiveFocus() })
   }
 
   function openPage(next) {
@@ -358,7 +363,7 @@ Panel {
   }
 
   function syncManageFocus() {
-    var content = panel.loadedContent
+    var content = loadedPanel
     manageFieldActive = !!(content && (
       (content.certPathField && content.certPathField.activeFocus)
       || (content.certPasswordField && content.certPasswordField.activeFocus)
@@ -386,7 +391,7 @@ Panel {
     page = "main"
     focusSection = "settings"
     cursorActive = true
-    Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
+    Qt.callLater(function() { if (loadedPanel) loadedPanel.forceActiveFocus() })
   }
 
   function closeForm() {
@@ -395,7 +400,7 @@ Panel {
     formPassword = ""
     formPasswordSaved = false
     nx.needsTrust = false
-    Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
+    Qt.callLater(function() { if (loadedPanel) loadedPanel.forceActiveFocus() })
   }
 
   function dismissForm() {
@@ -440,8 +445,8 @@ Panel {
   function answerLoginChoiceKey(text) {
     var key = String(text || "")
     if (key === "") return
-    for (var i = 0; i < nx.loginChoices.length; i++) {
-      var choice = nx.loginChoices[i]
+    for (let i = 0; i < nx.loginChoices.length; i++) {
+      const choice = nx.loginChoices[i]
       if (choice && String(choice.id).toLowerCase() === key.toLowerCase()) {
         nx.answerLogin(String(choice.id))
         return
@@ -583,7 +588,7 @@ Panel {
     nx.panelOpen = true
     nx.refresh()
     nx.refreshManage()
-    Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
+    Qt.callLater(function() { if (loadedPanel) loadedPanel.forceActiveFocus() })
   } else {
     nx.panelOpen = false
     if (nx.adding) nx.cancelAdd()
@@ -640,8 +645,8 @@ Panel {
         root.formOpen = false
         root.loginChoiceIndex = 0
         Qt.callLater(function() {
-          if (panel.loadedContent && panel.loadedContent.loginField)
-            panel.loadedContent.loginField.forceActiveFocus()
+          if (root.loadedPanel && root.loadedPanel.loginField)
+            root.loadedPanel.loginField.forceActiveFocus()
         })
       }
     }
@@ -711,7 +716,7 @@ Panel {
     owner: root
     bar: root.bar
     open: root.opened
-    focusTarget: panel.loadedContent
+    focusTarget: root.loadedPanel
     contentWidth: panel.fittedContentWidth(Style.space(420))
     contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
 
@@ -816,7 +821,7 @@ Panel {
                   text: "󰖂"
                   color: root.iconColor
                   font.family: root.fontFamily
-                  font.pixelSize: Style.font.display
+                  font.pixelSize: root.styleFont.display
                 }
               }
               trailingControl: Component {
@@ -878,7 +883,7 @@ Panel {
           Column {
             visible: root.active && root.page === "main" && !root.loginActive
             width: parent.width
-            spacing: Style.spacing.labelGap
+            spacing: root.styleSpacing.labelGap
             InfoPair { label: strings.t("status.address"); value: root.virtualIp !== "" ? root.virtualIp : root.server }
             InfoPair { visible: root.dnsSuffix !== ""; label: strings.t("status.dnsSuffix"); value: root.dnsSuffix }
             InfoPair { visible: root.connectedSeconds > 0; label: strings.t("status.duration"); value: Model.formatDuration(root.connectedSeconds, Commons.I18n.formatNumber) }
@@ -891,7 +896,7 @@ Panel {
             Column {
               visible: root.detailsOpen
               width: parent.width
-              spacing: Style.spacing.labelGap
+              spacing: root.styleSpacing.labelGap
               InfoPair { label: strings.t("status.server"); value: root.server !== "" ? root.server : root.connection }
               InfoPair { visible: root.protocol !== ""; label: strings.t("status.protocol"); value: root.protocol }
               InfoPair { visible: root.virtualIp6 !== ""; label: strings.t("status.address6"); value: root.virtualIp6 }
@@ -965,7 +970,7 @@ Panel {
               text: strings.t("profiles.empty")
               color: root.dim
               font.family: root.fontFamily
-              font.pixelSize: Style.font.body
+              font.pixelSize: root.styleFont.body
               horizontalAlignment: Text.AlignHCenter
             }
 
@@ -976,7 +981,7 @@ Panel {
               text: strings.t("profiles.help")
               color: root.dim
               font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
+              font.pixelSize: root.styleFont.caption
               wrapMode: Text.WordWrap
               horizontalAlignment: Text.AlignHCenter
             }
@@ -1018,7 +1023,7 @@ Panel {
               text: root.loginMessage()
               color: root.foreground
               font.family: root.fontFamily
-              font.pixelSize: Style.font.bodySmall
+              font.pixelSize: root.styleFont.bodySmall
               wrapMode: Text.WordWrap
             }
 
@@ -1255,7 +1260,7 @@ Panel {
                 text: strings.t("certs.empty")
                 color: root.dim
                 font.family: root.fontFamily
-                font.pixelSize: Style.font.body
+                font.pixelSize: root.styleFont.body
               }
               Repeater {
                 model: nx.certificates
@@ -1279,7 +1284,7 @@ Panel {
                       text: Model.plainText(certRow.modelData.subject || certRow.modelData.id, 80)
                       color: root.foreground
                       font.family: root.fontFamily
-                      font.pixelSize: Style.font.body
+                      font.pixelSize: root.styleFont.body
                       elide: Text.ElideRight
                     }
                     Text {
@@ -1288,7 +1293,7 @@ Panel {
                       text: strings.t("certs.meta").arg(Model.plainText(certRow.modelData.issuer || "", 60)).arg(Model.plainText(certRow.modelData.expires || "", 40))
                       color: root.dim
                       font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
+                      font.pixelSize: root.styleFont.caption
                       elide: Text.ElideRight
                     }
                     Button {
@@ -1379,7 +1384,7 @@ Panel {
                 text: strings.t("logs.exported").arg(nx.exportedPath)
                 color: root.dim
                 font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
+                font.pixelSize: root.styleFont.caption
                 wrapMode: Text.WrapAnywhere
               }
               Text {
@@ -1389,7 +1394,7 @@ Panel {
                 text: strings.t("logs.empty")
                 color: root.dim
                 font.family: root.fontFamily
-                font.pixelSize: Style.font.body
+                font.pixelSize: root.styleFont.body
               }
               Column {
                 visible: nx.logLines.length > 0
@@ -1404,7 +1409,7 @@ Panel {
                     text: Model.plainText(modelData, 180)
                     color: root.dim
                     font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
+                    font.pixelSize: root.styleFont.caption
                     wrapMode: Text.Wrap
                   }
                 }
@@ -1600,7 +1605,7 @@ Panel {
     hasCursor: root.cursorActive && root.focusSection === "profiles" && root.profileIndex === rowIndex
     current: currentProfile
     foreground: root.foreground
-    implicitHeight: Math.max(profileContent.implicitHeight, profileActions.implicitHeight) + Style.spacing.rowPaddingX
+    implicitHeight: Math.max(profileContent.implicitHeight, profileActions.implicitHeight) + root.styleSpacing.rowPaddingX
 
     MouseArea {
       anchors.left: parent.left
@@ -1637,7 +1642,7 @@ Panel {
         text: profileRow.profileName
         color: root.foreground
         font.family: root.fontFamily
-        font.pixelSize: Style.font.body
+        font.pixelSize: root.styleFont.body
         font.bold: profileRow.currentProfile
         elide: Text.ElideRight
       }
@@ -1649,7 +1654,7 @@ Panel {
         text: profileRow.currentProfile ? strings.t("profiles.current").arg(profileRow.profileMeta) : profileRow.profileMeta
         color: root.dim
         font.family: root.fontFamily
-        font.pixelSize: Style.font.caption
+        font.pixelSize: root.styleFont.caption
         elide: Text.ElideRight
       }
     }
@@ -1772,7 +1777,7 @@ Panel {
       text: parent.message
       color: root.urgent
       font.family: root.fontFamily
-      font.pixelSize: Style.font.bodySmall
+      font.pixelSize: root.styleFont.bodySmall
       wrapMode: Text.WordWrap
     }
   }
@@ -1782,7 +1787,7 @@ Panel {
     textFormat: Text.PlainText
     color: root.dim
     font.family: root.fontFamily
-    font.pixelSize: Style.font.caption
+    font.pixelSize: root.styleFont.caption
   }
 
   component InfoPair: Item {
@@ -1802,7 +1807,7 @@ Panel {
       color: root.foreground
       opacity: 0.6
       font.family: root.fontFamily
-      font.pixelSize: Style.font.bodySmall
+      font.pixelSize: root.styleFont.bodySmall
     }
     Text {
       id: infoValue
@@ -1814,7 +1819,7 @@ Panel {
       text: Model.plainText(infoPair.value, 200)
       color: root.foreground
       font.family: root.fontFamily
-      font.pixelSize: Style.font.bodySmall
+      font.pixelSize: root.styleFont.bodySmall
       wrapMode: Text.Wrap
       horizontalAlignment: Text.AlignRight
     }
