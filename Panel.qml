@@ -103,7 +103,7 @@ Panel {
   readonly property var previewProfiles: [
     { name: "office", server: "vpn.example.test", username: "ada", domain: "Example", protocol: "Auto", safe: true }
   ]
-  readonly property color barIconColor: active ? barForeground : Qt.darker(barForeground, 1.55)
+  readonly property color barIconColor: barForeground
   readonly property color iconColor: active ? foreground : dim
   readonly property bool headerHasCursor: cursorActive && focusSection === "header" && installed
   readonly property string toggleHint: active ? strings.t("toggle.disconnect") : strings.t("toggle.connect")
@@ -720,9 +720,8 @@ Panel {
         Text {
           anchors.centerIn: parent
           textFormat: Text.PlainText
-          text: "󰖂"
+          text: root.active ? "󰯄" : "󰯅"
           color: root.barIconColor
-          opacity: root.active ? 1.0 : 0.62
           font.family: root.fontFamily
           font.pixelSize: button.iconSize
         }
@@ -843,7 +842,7 @@ Panel {
               iconComponent: Component {
                 Text {
                   textFormat: Text.PlainText
-                  text: "󰖂"
+                  text: root.active ? "󰯄" : "󰯅"
                   color: root.iconColor
                   font.family: root.fontFamily
                   font.pixelSize: root.styleFont.display
