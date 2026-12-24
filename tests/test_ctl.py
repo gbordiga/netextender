@@ -260,22 +260,17 @@ class AddValidationTest(unittest.TestCase):
         self.assertEqual(cleaned["server"], "vpn.company.com:4433")
         self.assertEqual(cleaned["protocol"], "TLS")
 
-    def test_add_args_leave_force_off_and_trust_only_when_asked(self):
+    def test_add_and_edit_args_never_pass_force_or_always_trust(self):
         cleaned, error = ctl.validate_add({
             "name": "office",
             "server": "vpn.company.com",
             "username": "ada",
             "protocol": "TLS",
-            "trust": False,
         })
         self.assertEqual(error, "")
-        args = ctl.add_args(cleaned)
-        self.assertNotIn("--force", args)
-        self.assertNotIn("--always-trust", args)
-        cleaned["trust"] = True
-        trusted = ctl.add_args(cleaned)
-        self.assertNotIn("--force", trusted)
-        self.assertIn("--always-trust", trusted)
+        for args in (ctl.add_args(cleaned), ctl.edit_args(cleaned)):
+            self.assertNotIn("--force", args)
+            self.assertNotIn("--always-trust", args)
 
     def test_rejects_markup_and_shell_input(self):
         for payload in (
@@ -299,63 +294,22 @@ class CertificateGateTest(unittest.TestCase):
         self.assertTrue(ctl.certificate_untrusted("", "vpn.example.test", warning))
         self.assertFalse(ctl.certificate_untrusted("Connection office is added", "vpn.example.test", ""))
 
-    def test_untrusted_save_is_rolled_back(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            profile = Path(tmp) / "profile.json"
-            log = Path(tmp) / "neservice.log"
-            profile.write_text(json.dumps({
-                "profiles": [{"name": "office", "server": "vpn.example.test"}]
-            }), encoding="utf-8")
-            log.write_text(
-                "Certificate warning: x509: certificate is not valid for any names, "
-                "but wanted to match vpn.example.test\n",
-                encoding="utf-8",
-            )
-            deleted = []
-
-            def fake_delete(name):
-                deleted.append(name)
-                profile.write_text(json.dumps({"profiles": []}), encoding="utf-8")
-                return True
-
-            old_profile = ctl.PROFILE_FILE
-            old_log = ctl.SERVICE_LOG
-            old_delete = ctl.delete_connection
-            old_probe = ctl.probe_server_cert_identity
-            ctl.PROFILE_FILE = profile
-            ctl.SERVICE_LOG = log
-            ctl.delete_connection = fake_delete
-            ctl.probe_server_cert_identity = lambda server: {
-                "server": server,
-                "sha256": "AA:" * 31 + "AA",
-                "subject": "CN=vpn.example.test",
-                "issuer": "CN=Example CA",
-            }
-            try:
-                result = ctl.finish_add(
-                    "Connection office is added",
-                    "office",
-                    "vpn.example.test",
-                    False,
-                    False,
-                    0,
-                )
-            finally:
-                ctl.PROFILE_FILE = old_profile
-                ctl.SERVICE_LOG = old_log
-                ctl.delete_connection = old_delete
-                ctl.probe_server_cert_identity = old_probe
+    def test_untrusted_abort_reports_untrusted_certificate(self):
+        result = ctl.finish_add(
+            "Certificate warning: untrusted certificate\nDo you want to proceed? (T:Trust, V:View Certificate, Q:Quit)\n",
+            "office",
+            "vpn.example.test",
+            False,
+            0,
+        )
         self.assertFalse(result["ok"])
-        self.assertTrue(result["needsTrust"])
-        self.assertEqual(result["certIdentity"]["sha256"], "AA:" * 31 + "AA")
-        self.assertEqual(deleted, ["office"])
+        self.assertEqual(result["message"], "The server certificate is not trusted")
 
     def test_connected_banner_is_not_treated_as_a_saved_profile(self):
         result = ctl.finish_add(
             "NetExtender has been connected.\nConnected!!!\n",
             "office",
             "vpn.example.test",
-            False,
             False,
             0,
         )
@@ -422,8 +376,15 @@ class LoginPromptTest(unittest.TestCase):
         self.assertEqual(ctl.passcode_menu_choice(cert), "")
 
     def test_certificate_trust_menu_uses_trust_view_and_quit(self):
-        prompt = ctl.classify_prompt("Do you want to proceed? (T:Trust, V:View Certificate, Q:Quit)")
+        prompt = ctl.classify_prompt(
+            "Subject: CN=vpn.example.test\n"
+            "Issuer: CN=vpn.example.test\n"
+            "SHA-256: AA:BB:CC\n"
+            "Do you want to proceed? (T:Trust, V:View Certificate, Q:Quit)"
+        )
         self.assertEqual([choice["id"] for choice in prompt["choices"]], ["T", "V", "Q"])
+        self.assertIn("Subject: CN=vpn.example.test", prompt["detail"])
+        self.assertIn("SHA-256: AA:BB:CC", prompt["detail"])
 
     def test_password_change_and_pin_prompts_are_secret(self):
         old = ctl.classify_prompt("Old Password:")
@@ -806,11 +767,10 @@ class QmlSinkTest(unittest.TestCase):
     def test_review_fixes_stay_in_the_panel_and_service(self):
         panel = (ROOT / "Panel.qml").read_text(encoding="utf-8")
         service = (ROOT / "Service.qml").read_text(encoding="utf-8")
-        self.assertIn("trust: formTrust,", panel)
-        self.assertNotIn("trust: formTrust || nx.needsTrust", panel)
-        self.assertNotIn("if (nx.needsTrust) root.formTrust = true", panel)
-        self.assertIn("if (nx.needsTrust) root.formTrust = false", panel)
-        self.assertIn("trustedFingerprint: formTrust ? nx.trustCertFingerprint : \"\"", panel)
+        helper = (ROOT / "netextender-ctl.py").read_text(encoding="utf-8")
+        self.assertNotIn("--always-trust", helper)
+        self.assertNotIn("formTrust", panel)
+        self.assertIn("nx.loginDetail", panel)
         self.assertIn("function connectVpn(): string {\n      if (root.active) return \"ok\"", panel)
         self.assertNotIn("function connectVpn(): string { root.toggleVpn(); return \"ok\" }", panel)
         self.assertIn("property real sentBytes: 0", service)
@@ -1115,67 +1075,6 @@ class ReviewFixTest(unittest.TestCase):
             self.assertIn(key, english)
             self.assertIn(key, italian)
         self.assertEqual(set(english), set(italian))
-
-    def test_trust_requires_confirmed_matching_certificate_fingerprint(self):
-        fp_a = "AA:" * 31 + "AA"
-        fp_b = "BB:" * 31 + "BB"
-        cleaned, error = ctl.validate_add({
-            "name": "office",
-            "server": "vpn.example.test",
-            "protocol": "TLS",
-            "trust": True,
-        })
-        self.assertIsNone(cleaned)
-        self.assertIn("fingerprint", error.lower())
-
-        cleaned, error = ctl.validate_add({
-            "name": "office",
-            "server": "vpn.example.test",
-            "protocol": "TLS",
-            "trust": True,
-            "trustedFingerprint": fp_a,
-        })
-        self.assertEqual(error, "")
-        self.assertEqual(cleaned["trustedFingerprint"], fp_a)
-
-        old_probe = ctl.probe_server_cert_identity
-        old_release = ctl.release_pending_login
-        old_add = ctl.run_nxcli_add
-        called = []
-        ctl.release_pending_login = lambda: True
-        ctl.run_nxcli_add = lambda *args, **kwargs: called.append(args) or {"ok": True, "message": "Connection added"}
-        try:
-            ctl.probe_server_cert_identity = lambda server: {
-                "server": server, "sha256": fp_b, "subject": "CN=vpn.example.test", "issuer": "CN=CA"
-            }
-            res_mismatch = ctl.add_connection({
-                "name": "office",
-                "server": "vpn.example.test",
-                "protocol": "TLS",
-                "trust": True,
-                "trustedFingerprint": fp_a,
-            })
-            self.assertFalse(res_mismatch["ok"])
-            self.assertTrue(res_mismatch["needsTrust"])
-            self.assertEqual(res_mismatch["certIdentity"]["sha256"], fp_b)
-            self.assertEqual(called, [])
-
-            ctl.probe_server_cert_identity = lambda server: {
-                "server": server, "sha256": fp_a, "subject": "CN=vpn.example.test", "issuer": "CN=CA"
-            }
-            res_match = ctl.add_connection({
-                "name": "office",
-                "server": "vpn.example.test",
-                "protocol": "TLS",
-                "trust": True,
-                "trustedFingerprint": fp_a,
-            })
-            self.assertTrue(res_match["ok"])
-            self.assertEqual(len(called), 1)
-        finally:
-            ctl.probe_server_cert_identity = old_probe
-            ctl.release_pending_login = old_release
-            ctl.run_nxcli_add = old_add
 
     def test_export_logs_uses_private_dir_and_refuses_symlinks(self):
         import os

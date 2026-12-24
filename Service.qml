@@ -42,16 +42,12 @@ Item {
   property bool connecting: false
   property bool adding: false
   property bool managing: false
-  property bool needsTrust: false
-  property string trustCertServer: ""
-  property string trustCertFingerprint: ""
-  property string trustCertSubject: ""
-  property string trustCertIssuer: ""
   property bool statusReady: false
   property bool lastErrorSticky: false
   property bool loginActive: false
   property string loginKind: ""
   property string loginPrompt: ""
+  property string loginDetail: ""
   property bool loginSecret: false
   property var loginChoices: []
   property string loginInfo: ""
@@ -122,27 +118,6 @@ Item {
   function clearActionError() {
     lastErrorSticky = false
     lastError = ""
-  }
-
-  function clearTrustPrompt() {
-    needsTrust = false
-    trustCertServer = ""
-    trustCertFingerprint = ""
-    trustCertSubject = ""
-    trustCertIssuer = ""
-  }
-
-  function applyTrustPrompt(parsed) {
-    if (parsed && parsed.needsTrust === true) {
-      const cert = parsed.certIdentity || ({})
-      needsTrust = true
-      trustCertServer = Model.plainText(cert.server, 128)
-      trustCertFingerprint = Model.plainText(cert.sha256, 120)
-      trustCertSubject = Model.plainText(cert.subject, 120)
-      trustCertIssuer = Model.plainText(cert.issuer, 120)
-    } else {
-      clearTrustPrompt()
-    }
   }
 
   function applyStatus(raw) {
@@ -218,6 +193,7 @@ Item {
     loginActive = true
     loginKind = ""
     loginPrompt = ""
+    loginDetail = ""
     loginSecret = false
     loginChoices = []
     loginInfo = ""
@@ -233,6 +209,7 @@ Item {
     loginProcess.write(JSON.stringify({ answer: String(value || "") }) + "\n")
     loginKind = ""
     loginPrompt = ""
+    loginDetail = ""
     loginChoices = []
     loginSecret = false
   }
@@ -251,6 +228,7 @@ Item {
     _desired = -1
     loginKind = ""
     loginPrompt = ""
+    loginDetail = ""
     loginChoices = []
   }
 
@@ -261,6 +239,7 @@ Item {
     if (parsed.event === "prompt") {
       loginKind = String(parsed.kind || "")
       loginPrompt = Model.plainText(parsed.prompt, 180)
+      loginDetail = Model.plainText(parsed.detail, 600)
       loginSecret = parsed.secret === true
       loginChoices = Array.isArray(parsed.choices) ? parsed.choices.slice(0, 12) : []
       loginInfo = ""
@@ -279,6 +258,7 @@ Item {
     loginActive = false
     loginKind = ""
     loginPrompt = ""
+    loginDetail = ""
     loginChoices = []
     loginSecret = false
     loginInfo = ""
@@ -520,12 +500,10 @@ Item {
       var parsed = null
       try { parsed = JSON.parse(stdout) } catch (error) { parsed = null }
       if (parsed && parsed.ok === true) {
-        root.clearTrustPrompt()
         root.clearActionError()
         if (parsed.warning) root.showActionError(parsed.warning)
         root.addFinished(true)
       } else {
-        root.applyTrustPrompt(parsed)
         root.showActionError((parsed && parsed.message) || stdout || "Could not add the connection")
         root.addFinished(false)
       }
@@ -563,7 +541,6 @@ Item {
       var parsed = null
       try { parsed = JSON.parse(stdout) } catch (error) { parsed = null }
       if (parsed && parsed.ok === true) {
-        if (root._manageKind === "edit") root.clearTrustPrompt()
         root.clearActionError()
         if (parsed.warning) root.showActionError(parsed.warning)
         if (parsed.path) {
@@ -572,7 +549,6 @@ Item {
         }
         root.manageFinished(true, root._manageKind)
       } else {
-        if (root._manageKind === "edit") root.applyTrustPrompt(parsed)
         root.showActionError((parsed && parsed.message) || stdout || "Command failed")
         root.manageFinished(false, root._manageKind)
       }
@@ -623,7 +599,6 @@ Item {
       root._addSettled = true
       addProcess.running = false
       root.adding = false
-      root.needsTrust = false
       root.showActionError("Saving the connection timed out")
       root.addFinished(false)
     }
