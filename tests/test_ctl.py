@@ -529,7 +529,7 @@ class QmlSinkTest(unittest.TestCase):
         self.assertNotIn('bar.run("nxcli connect', service)
         panel = (ROOT / "Panel.qml").read_text(encoding="utf-8")
         self.assertIn("nx.addProfile", panel)
-        self.assertIn("blocked: root.formOpen || root.loginActive || root.manageFieldActive", panel)
+        self.assertIn("blocked: root.formOpen || (root.loginActive && nx.loginChoices.length === 0) || root.manageFieldActive", panel)
         self.assertIn('tooltipText: strings.t("action.add")', panel)
         self.assertIn('iconText: "󰐕"', panel)
         self.assertNotIn('text: strings.t("action.add")', panel)
@@ -763,6 +763,278 @@ class QmlSinkTest(unittest.TestCase):
         self.assertNotIn("payload.save = true", service)
         self.assertIn('"form.password": "Password"', (ROOT / "i18n" / "en.json").read_text(encoding="utf-8"))
         self.assertIn('"form.passwordKeep": "Lascia vuoto per mantenere la password salvata"', (ROOT / "i18n" / "it.json").read_text(encoding="utf-8"))
+
+    def test_cli_version_warning_ignores_the_build_number(self):
+        banner = "SonicWall NetExtender for Linux - Version 10.3.6(39)\n"
+        self.assertEqual(ctl.parse_cli_version(banner), "10.3.6")
+        self.assertFalse(ctl.cli_version_mismatch("10.3.6"))
+        self.assertTrue(ctl.cli_version_mismatch("10.3.7"))
+        self.assertFalse(ctl.cli_version_mismatch(""))
+        panel = (ROOT / "Panel.qml").read_text(encoding="utf-8")
+        service = (ROOT / "Service.qml").read_text(encoding="utf-8")
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        english = (ROOT / "i18n" / "en.json").read_text(encoding="utf-8")
+        italian = (ROOT / "i18n" / "it.json").read_text(encoding="utf-8")
+        self.assertIn('strings.t("warning.cliVersion").arg(nx.cliVersion)', panel)
+        self.assertIn("cliVersionMismatch = parsed.cliVersionMismatch === true", service)
+        self.assertIn("NetExtender 10.3.6", readme)
+        self.assertIn('"warning.cliVersion"', english)
+        self.assertIn('"warning.cliVersion"', italian)
+        self.assertEqual(set(json.loads(english)), set(json.loads(italian)))
+
+    def test_review_fixes_stay_in_the_panel_and_service(self):
+        panel = (ROOT / "Panel.qml").read_text(encoding="utf-8")
+        service = (ROOT / "Service.qml").read_text(encoding="utf-8")
+        self.assertIn("trust: formTrust,", panel)
+        self.assertNotIn("trust: formTrust || nx.needsTrust", panel)
+        self.assertIn("if (!root.formTrust) nx.needsTrust = false", panel)
+        self.assertIn("function connectVpn(): string {\n      if (root.active) return \"ok\"", panel)
+        self.assertNotIn("function connectVpn(): string { root.toggleVpn(); return \"ok\" }", panel)
+        self.assertIn("property real sentBytes: 0", service)
+        self.assertIn("property real recvBytes: 0", service)
+        self.assertIn("parsed.ok !== true", service)
+        self.assertIn("_pendingManage", service)
+        self.assertIn("else if (actionFocus === \"edit\") actionFocus = \"delete\"", panel)
+        self.assertIn("root.activateLoginChoice()", panel)
+        self.assertIn("hasCursor: index === root.loginChoiceIndex", panel)
+
+
+class ReviewFixTest(unittest.TestCase):
+    def test_profile_match_requires_the_exact_server_and_protocol(self):
+        profile = {
+            "name": "office",
+            "server": "vpn.example.test:443",
+            "username": "ada",
+            "domain": "Example",
+            "protocol": "TLS",
+        }
+        cleaned = {
+            "name": "office",
+            "server": "vpn.example.test",
+            "username": "ada",
+            "domain": "Example",
+            "protocol": "TLS",
+        }
+        self.assertTrue(ctl.profile_matches(profile, cleaned))
+        cleaned["server"] = "vpn.example"
+        self.assertFalse(ctl.profile_matches(profile, cleaned))
+        cleaned["server"] = "vpn.example.test"
+        cleaned["protocol"] = "WireGuard"
+        self.assertFalse(ctl.profile_matches(profile, cleaned))
+
+    def test_password_rejection_ignores_later_login_failures(self):
+        self.assertTrue(ctl.password_rejected("Error: invalid password"))
+        self.assertFalse(ctl.password_rejected("Login failed"))
+        self.assertFalse(ctl.password_rejected("Input the passcode:\nLogin failed"))
+        self.assertFalse(ctl.password_rejected("Unable to connect"))
+
+    def test_blank_edit_moves_the_saved_password_to_the_new_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tool = Path(tmp) / "secret-tool"
+            tool.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                "store = Path(__file__).with_suffix('.store')\n"
+                "args = sys.argv[2:]\n"
+                "attrs = []\n"
+                "i = 0\n"
+                "while i < len(args):\n"
+                "    if args[i] == '--label':\n"
+                "        i += 2\n"
+                "        continue\n"
+                "    attrs.append(args[i])\n"
+                "    i += 1\n"
+                "key = '\\n'.join(attrs)\n"
+                "data = json.loads(store.read_text()) if store.exists() else {}\n"
+                "if sys.argv[1] == 'store':\n"
+                "    data[key] = sys.stdin.read()\n"
+                "    store.write_text(json.dumps(data))\n"
+                "    raise SystemExit(0)\n"
+                "if sys.argv[1] == 'lookup':\n"
+                "    if key not in data:\n"
+                "        raise SystemExit(1)\n"
+                "    sys.stdout.write(data[key])\n"
+                "    raise SystemExit(0)\n"
+                "if sys.argv[1] == 'clear':\n"
+                "    data.pop(key, None)\n"
+                "    store.write_text(json.dumps(data))\n"
+                "    raise SystemExit(0)\n"
+                "raise SystemExit(2)\n",
+                encoding="utf-8",
+            )
+            tool.chmod(0o755)
+            profile = Path(tmp) / "profile.json"
+            profile.write_text(json.dumps({"profiles": [{
+                "name": "office",
+                "server": "vpn.example.test",
+                "port": "443",
+                "username": "ada",
+                "domain": "Example",
+                "protocol": "TLS",
+            }]}), encoding="utf-8")
+            old_tool = ctl.SECRET_TOOL
+            old_profile = ctl.PROFILE_FILE
+            ctl.SECRET_TOOL = str(tool)
+            ctl.PROFILE_FILE = profile
+            try:
+                self.assertTrue(ctl.store_password("office", "ada", "vpn.example.test:443", "secret-password"))
+                previous = ctl.profile_identity("office")
+                profile.write_text(json.dumps({"profiles": [{
+                    "name": "office",
+                    "server": "vpn.example.test",
+                    "port": "443",
+                    "username": "grace",
+                    "domain": "Example",
+                    "protocol": "TLS",
+                }]}), encoding="utf-8")
+                warning = ctl.retain_connection_password("office", previous, "")
+                self.assertEqual(warning, "")
+                self.assertFalse(ctl.password_saved("office", "ada", "vpn.example.test:443"))
+                self.assertEqual(ctl.lookup_password("office", "grace", "vpn.example.test:443"), "secret-password")
+            finally:
+                ctl.SECRET_TOOL = old_tool
+                ctl.PROFILE_FILE = old_profile
+
+    def test_failed_edit_is_not_reported_as_updated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp) / "profile.json"
+            profile.write_text(json.dumps({"profiles": [{
+                "name": "office",
+                "server": "vpn.example.test",
+                "port": "443",
+                "username": "ada",
+                "domain": "Example",
+                "protocol": "TLS",
+            }]}), encoding="utf-8")
+            old_profile = ctl.PROFILE_FILE
+            old_connected = ctl.session_connected
+            old_release = ctl.release_pending_login
+            old_edit = ctl.run_nxcli_add
+            ctl.PROFILE_FILE = profile
+            ctl.session_connected = lambda: False
+            ctl.release_pending_login = lambda: True
+            ctl.run_nxcli_add = lambda *args, **kwargs: {"ok": False, "message": "Update connection 'office' failed"}
+            try:
+                result = ctl.edit_connection({
+                    "name": "office",
+                    "server": "vpn.example.test",
+                    "username": "ada",
+                    "domain": "Example",
+                    "protocol": "TLS",
+                    "trust": False,
+                    "password": "",
+                })
+            finally:
+                ctl.PROFILE_FILE = old_profile
+                ctl.session_connected = old_connected
+                ctl.release_pending_login = old_release
+                ctl.run_nxcli_add = old_edit
+        self.assertFalse(result["ok"])
+        self.assertIn("failed", result["message"].lower())
+
+    def test_settings_save_applies_every_changed_property(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Path(tmp) / "setting.json"
+            settings.write_text(json.dumps({
+                "mtu": 1420,
+                "forceTls12Only": False,
+                "disableAutoUpgrade": False,
+                "useBrowser": "default",
+            }), encoding="utf-8")
+            binary = Path(tmp) / "nxcli"
+            binary.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                "path = Path(sys.argv[0]).with_name('setting.json')\n"
+                "data = json.loads(path.read_text())\n"
+                "def menu():\n"
+                "    sys.stdout.write('Input the index of property to edit ([Q] for Quit): ')\n"
+                "    sys.stdout.flush()\n"
+                "while True:\n"
+                "    menu()\n"
+                "    choice = sys.stdin.readline().strip()\n"
+                "    if choice.lower() == 'q':\n"
+                "        path.write_text(json.dumps(data))\n"
+                "        sys.stdout.write('Update settings successfully.\\n')\n"
+                "        sys.stdout.flush()\n"
+                "        break\n"
+                "    if choice == '1':\n"
+                "        sys.stdout.write('Set the MTU value(1000-9000): ')\n"
+                "        sys.stdout.flush()\n"
+                "        data['mtu'] = int(sys.stdin.readline().strip())\n"
+                "    elif choice == '2':\n"
+                "        sys.stdout.write('Force TLS 1.2 only? ([Y]es or [N]o): ')\n"
+                "        sys.stdout.flush()\n"
+                "        data['forceTls12Only'] = sys.stdin.readline().strip().lower().startswith('y')\n"
+                "    elif choice == '3':\n"
+                "        sys.stdout.write('Disable auto upgrade? ([Y]es or [N]o): ')\n"
+                "        sys.stdout.flush()\n"
+                "        data['disableAutoUpgrade'] = sys.stdin.readline().strip().lower().startswith('y')\n"
+                "    elif choice == '4':\n"
+                "        sys.stdout.write('Choose the index of Browser: ')\n"
+                "        sys.stdout.flush()\n"
+                "        data['useBrowser'] = sys.stdin.readline().strip()\n"
+                "    else:\n"
+                "        sys.stdout.write('Error: Unexpected value\\n')\n"
+                "        sys.stdout.flush()\n"
+                "        raise SystemExit(1)\n",
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+            old_binary = ctl.NXCLI
+            old_settings = ctl.SETTING_FILE
+            old_connected = ctl.session_connected
+            ctl.NXCLI = str(binary)
+            ctl.SETTING_FILE = settings
+            ctl.session_connected = lambda: False
+            try:
+                result = ctl.save_settings({
+                    "mtu": 1400,
+                    "forceTls12Only": True,
+                    "disableAutoUpgrade": True,
+                    "browser": "firefox",
+                })
+            finally:
+                ctl.NXCLI = old_binary
+                ctl.SETTING_FILE = old_settings
+                ctl.session_connected = old_connected
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["settings"]["mtu"], 1400)
+        self.assertTrue(result["settings"]["forceTls12Only"])
+        self.assertTrue(result["settings"]["disableAutoUpgrade"])
+        self.assertEqual(result["settings"]["browser"], "firefox")
+
+    def test_certificate_password_is_not_returned_in_the_command_message(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "nxcli"
+            binary.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "sys.stdout.write('Input the certficate password: ')\n"
+                "sys.stdout.flush()\n"
+                "password = sys.stdin.readline().strip()\n"
+                "sys.stdout.write('Error: invalid certificate: ' + password + '\\n')\n"
+                "sys.stdout.flush()\n"
+                "raise SystemExit(1)\n",
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+            old = ctl.NXCLI
+            ctl.NXCLI = str(binary)
+            try:
+                result = ctl.drive_nxcli(
+                    ["cert", "add", "/tmp/client.p12"],
+                    lambda text: "password" if "password" in text.lower() else "",
+                    "cert-secret",
+                    5,
+                )
+            finally:
+                ctl.NXCLI = old
+        self.assertFalse(result["ok"])
+        self.assertNotIn("cert-secret", result["message"])
+        self.assertIn("<redacted>", result["message"])
 
 
 if __name__ == "__main__":

@@ -41,6 +41,7 @@ Panel {
   property bool formTrust: false
   property bool deleteArmed: false
   property string loginAnswer: ""
+  property int loginChoiceIndex: 0
   property string certPassword: ""
   property string pendingCertPath: ""
   property int settingsMtu: 1420
@@ -81,14 +82,19 @@ Panel {
   readonly property bool loginActive: preview ? false : nx.loginActive
   readonly property string protocol: preview && previewActive ? "WireGuard" : nx.protocol
   readonly property int connectedSeconds: preview && previewActive ? 754 : nx.connectedSeconds
-  readonly property int sentBytes: preview && previewActive ? 1258291 : nx.sentBytes
-  readonly property int recvBytes: preview && previewActive ? 8847360 : nx.recvBytes
+  readonly property real sentBytes: preview && previewActive ? 1258291 : nx.sentBytes
+  readonly property real recvBytes: preview && previewActive ? 8847360 : nx.recvBytes
   readonly property string lastError: preview ? "" : nx.lastError
   readonly property bool changesLocked: !preview && nx.connected
   readonly property string errorText: {
     var key = Model.errorKey(lastError)
-    if (key !== "") return strings.t(key)
-    return Model.plainText(lastError, 200)
+    if (lastError !== "") {
+      if (key !== "") return strings.t(key)
+      return Model.plainText(lastError, 200)
+    }
+    if (!preview && nx.cliVersionMismatch && nx.cliVersion !== "")
+      return strings.t("warning.cliVersion").arg(nx.cliVersion)
+    return ""
   }
   readonly property var previewProfiles: [
     { name: "office", server: "vpn.example.test", username: "ada", domain: "Example", protocol: "Auto", safe: true }
@@ -137,6 +143,10 @@ Panel {
     if (manageIndex >= manageTargets.length) manageIndex = manageTargets.length - 1
     if (!active && focusSection === "details") focusSection = "header"
     if (page === "manage") focusSection = "manage"
+    if (actionFocus === "forget") {
+      var profile = selectedProfile()
+      if (!profile || profile.passwordSaved !== true) actionFocus = "edit"
+    }
   }
 
   function moveCursor(dx, dy) {
@@ -154,11 +164,11 @@ Panel {
       if (focusSection === "actions") {
         var saved = selectedProfile() && selectedProfile().passwordSaved === true
         if (dx > 0) {
-          if (actionFocus === "edit") actionFocus = saved ? "forget" : "delete"
-          else if (actionFocus === "forget") actionFocus = "delete"
+          if (actionFocus === "forget") actionFocus = "edit"
+          else if (actionFocus === "edit") actionFocus = "delete"
         } else if (dx < 0) {
-          if (actionFocus === "delete") actionFocus = saved ? "forget" : "edit"
-          else if (actionFocus === "forget") actionFocus = "edit"
+          if (actionFocus === "delete") actionFocus = "edit"
+          else if (actionFocus === "edit" && saved) actionFocus = "forget"
         }
         return
       }
@@ -294,6 +304,7 @@ Panel {
     if (formProtocol === "auto") formProtocol = "Auto"
     formTrust = false
     cursorActive = false
+    nx.needsTrust = false
     nx.clearActionError()
     Qt.callLater(function() {
       if (panel.loadedContent && panel.loadedContent.serverField)
@@ -401,7 +412,7 @@ Panel {
       username: formUsername,
       domain: formDomain,
       protocol: formProtocol,
-      trust: formTrust || nx.needsTrust,
+      trust: formTrust,
       password: formPassword
     }
     if (formMode === "edit") nx.editProfile(fields)
@@ -412,6 +423,30 @@ Panel {
     if (!nx.loginActive) return
     nx.answerLogin(loginAnswer)
     loginAnswer = ""
+  }
+
+  function moveLoginChoice(dy) {
+    var count = nx.loginChoices.length
+    if (count <= 0) return
+    loginChoiceIndex = Math.max(0, Math.min(count - 1, loginChoiceIndex + dy))
+  }
+
+  function activateLoginChoice() {
+    var choice = nx.loginChoices[loginChoiceIndex]
+    if (!choice) return
+    nx.answerLogin(String(choice.id))
+  }
+
+  function answerLoginChoiceKey(text) {
+    var key = String(text || "")
+    if (key === "") return
+    for (var i = 0; i < nx.loginChoices.length; i++) {
+      var choice = nx.loginChoices[i]
+      if (choice && String(choice.id).toLowerCase() === key.toLowerCase()) {
+        nx.answerLogin(String(choice.id))
+        return
+      }
+    }
   }
 
   function forgetSelectedPassword() {
@@ -554,6 +589,9 @@ Panel {
     if (nx.adding) nx.cancelAdd()
     if (nx.loginActive) nx.cancelLogin()
     formOpen = false
+    formTrust = false
+    formPassword = ""
+    nx.needsTrust = false
     page = "main"
     detailsOpen = false
   }
@@ -600,11 +638,15 @@ Panel {
       if (nx.loginActive) {
         root.page = "main"
         root.formOpen = false
+        root.loginChoiceIndex = 0
         Qt.callLater(function() {
           if (panel.loadedContent && panel.loadedContent.loginField)
             panel.loadedContent.loginField.forceActiveFocus()
         })
       }
+    }
+    function onLoginChoicesChanged() {
+      root.loginChoiceIndex = 0
     }
     function onManageSettingsChanged() {
       if (root.page === "settings" || root.page === "proxy") root.loadManageFields()
@@ -622,7 +664,17 @@ Panel {
     function hide(): void { root.close() }
     function toggle(): void { root.toggle() }
     function refresh(): string { nx.refresh(); return "ok" }
-    function connectVpn(): string { root.toggleVpn(); return "ok" }
+    function connectVpn(): string {
+      if (root.active) return "ok"
+      if (!root.installed || nx.busy) return "busy"
+      if (root.profiles.length === 1 && root.profiles[0] && root.profiles[0].safe !== false) {
+        if (!root.opened) root.open()
+        nx.connectProfile(root.profiles[0].name)
+        return "ok"
+      }
+      root.open()
+      return "ok"
+    }
     function disconnectVpn(): string { nx.disconnectVpn(); return "ok" }
     function status(): string { return nx.statusText }
     function addForm(): string { root.open(); root.openForm(); return "ok" }
@@ -684,9 +736,13 @@ Panel {
       property alias proxyBypassField: proxyBypassField
       implicitHeight: column.implicitHeight
       anchors.fill: parent
-      blocked: root.formOpen || root.loginActive || root.manageFieldActive
+      blocked: root.formOpen || (root.loginActive && nx.loginChoices.length === 0) || root.manageFieldActive
       onMoveRequested: function(dx, dy) {
-        if (root.formOpen || root.loginActive) return
+        if (root.formOpen) return
+        if (root.loginActive) {
+          if (nx.loginChoices.length > 0 && dy !== 0) root.moveLoginChoice(dy)
+          return
+        }
         if (root.page !== "main" && root.page !== "manage") return
         if (root.page === "manage") {
           if (!root.cursorActive) { root.cursorActive = true; root.focusSection = "manage"; return }
@@ -696,7 +752,16 @@ Panel {
         if (!root.cursorActive) { root.cursorActive = true; return }
         root.moveCursor(dx, dy)
       }
-      onActivateRequested: if (root.cursorActive || root.formOpen || root.page === "manage") root.activateCursor()
+      onActivateRequested: {
+        if (root.loginActive && nx.loginChoices.length > 0) {
+          root.activateLoginChoice()
+          return
+        }
+        if (root.cursorActive || root.formOpen || root.page === "manage") root.activateCursor()
+      }
+      onTextKey: function(text) {
+        if (root.loginActive && nx.loginChoices.length > 0) root.answerLoginChoiceKey(text)
+      }
       onCloseRequested: {
         if (root.loginActive) nx.cancelLogin()
         else if (root.formOpen) root.dismissForm()
@@ -979,10 +1044,12 @@ Panel {
                 model: nx.loginChoices
                 Button {
                   required property var modelData
+                  required property int index
                   width: parent.width
                   text: String(modelData.id) + "  " + root.choiceLabel(modelData)
                   foreground: root.foreground
                   fontFamily: root.fontFamily
+                  hasCursor: index === root.loginChoiceIndex
                   onClicked: nx.answerLogin(String(modelData.id))
                 }
               }
@@ -1105,7 +1172,10 @@ Panel {
               checked: root.formTrust
               foreground: root.foreground
               fontFamily: root.fontFamily
-              onClicked: root.formTrust = !root.formTrust
+              onClicked: {
+                root.formTrust = !root.formTrust
+                if (!root.formTrust) nx.needsTrust = false
+              }
             }
 
             Row {

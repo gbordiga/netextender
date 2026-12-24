@@ -169,5 +169,6 @@
   "error.browser": "Il nome del browser contiene caratteri non supportati.",
   "error.certUnknown": "Questo certificato non è nell'elenco.",
   "error.commandUnknown": "Questo comando NetExtender non è disponibile.",
+  "warning.cliVersion": "Questo plugin è stato provato con NetExtender 10.3.6. La CLI installata è la %1.",
   "hint.refresh": "Aggiorna"
 }

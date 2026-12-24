@@ -14,6 +14,8 @@ Item {
   property bool installed: false
   property bool service: false
   property bool connected: false
+  property string cliVersion: ""
+  property bool cliVersionMismatch: false
   property string connection: ""
   property string server: ""
   property string dnsSuffix: ""
@@ -25,8 +27,8 @@ Item {
   property string routes6: ""
   property real throughput: 0
   property int connectedSeconds: 0
-  property int sentBytes: 0
-  property int recvBytes: 0
+  property real sentBytes: 0
+  property real recvBytes: 0
   property bool tunnelAll: false
   property var profiles: []
   property var manageSettings: ({})
@@ -62,6 +64,7 @@ Item {
   property string _manageOutput: ""
   property string _managePayload: ""
   property string _manageKind: ""
+  property var _pendingManage: null
   property bool _addSettled: false
   property bool _loginSettled: false
 
@@ -93,11 +96,17 @@ Item {
 
   function refreshManage() {
     if (manageProcess.running || loginProcess.running) return
-    _manageKind = "manage"
-    _managePayload = ""
+    startManage("manage", ["manage"], null)
+  }
+
+  function startManage(kind, args, payload) {
+    managing = kind !== "manage"
+    if (kind !== "manage") clearActionError()
+    _manageKind = kind
     _manageOutput = ""
-    manageProcess.stdinEnabled = false
-    manageProcess.command = helperCommand(["manage"])
+    _managePayload = payload ? JSON.stringify(payload) : ""
+    manageProcess.stdinEnabled = !!payload
+    manageProcess.command = helperCommand(args)
     manageProcess.running = true
   }
 
@@ -125,6 +134,8 @@ Item {
     installed = parsed.installed === true
     service = parsed.service === true
     connected = parsed.connected === true
+    cliVersion = Model.plainText(parsed.cliVersion, 32)
+    cliVersionMismatch = parsed.cliVersionMismatch === true
     if (_desired !== -1 && connected === (_desired === 1)) {
       _desired = -1
       connecting = false
@@ -140,8 +151,8 @@ Item {
     routes6 = Model.plainText(parsed.routes6, 200)
     throughput = Math.max(0, Number(parsed.throughput || 0) || 0)
     connectedSeconds = Math.max(0, parseInt(String(parsed.connectedSeconds || 0), 10) || 0)
-    sentBytes = Math.max(0, parseInt(String(parsed.sentBytes || 0), 10) || 0)
-    recvBytes = Math.max(0, parseInt(String(parsed.recvBytes || 0), 10) || 0)
+    sentBytes = Math.max(0, Number(parsed.sentBytes || 0) || 0)
+    recvBytes = Math.max(0, Number(parsed.recvBytes || 0) || 0)
     tunnelAll = parsed.tunnelAll === true
     profiles = Array.isArray(parsed.profiles) ? parsed.profiles.slice(0, 32) : []
     if (!lastErrorSticky) lastError = Model.plainText(parsed.error, 200)
@@ -286,15 +297,16 @@ Item {
   }
 
   function runManage(kind, args, payload) {
-    if (manageProcess.running || loginProcess.running) return
-    managing = true
-    clearActionError()
-    _manageKind = kind
-    _manageOutput = ""
-    _managePayload = payload ? JSON.stringify(payload) : ""
-    manageProcess.stdinEnabled = !!payload
-    manageProcess.command = helperCommand(args)
-    manageProcess.running = true
+    if (loginProcess.running) return
+    if (manageProcess.running) {
+      if (_manageKind === "manage") {
+        _pendingManage = { kind: kind, args: args, payload: payload }
+        managing = true
+        clearActionError()
+      }
+      return
+    }
+    startManage(kind, args, payload)
   }
 
   function addProfile(fields) {
@@ -355,7 +367,8 @@ Item {
   }
 
   function pickCertificate(title) {
-    if (pickerProcess.running || manageProcess.running || loginProcess.running) return
+    if (pickerProcess.running || loginProcess.running) return
+    if (manageProcess.running && _manageKind !== "manage") return
     pickerProcess.command = ["omarchy-file-select", "--title", String(title || "NetExtender certificate"), "--extensions", "p12 pfx"]
     pickerProcess.running = true
   }
@@ -446,10 +459,12 @@ Item {
     stdout: StdioCollector { id: actionStdout; waitForEnd: true; onStreamFinished: root._actionOutput = text }
     onExited: function(exitCode) {
       var stdout = String(actionStdout.text || root._actionOutput || "")
-      if (exitCode !== 0) {
+      var parsed = null
+      try { parsed = JSON.parse(stdout) } catch (error) { parsed = null }
+      if (exitCode !== 0 || !parsed || parsed.ok !== true) {
         root._desired = -1
         root.connecting = false
-        root.showActionError(stdout || "Command failed")
+        root.showActionError((parsed && parsed.message) || stdout || "Disconnect failed")
       }
       delayedRefresh.restart()
     }
@@ -503,13 +518,20 @@ Item {
       }
     }
     onExited: function(exitCode) {
-      root.managing = false
       var stdout = String(manageStdout.text || root._manageOutput || "")
       if (root._manageKind === "manage") {
         if (exitCode === 0) root.applyManage(stdout)
-        else root.showActionError(stdout || "Command failed")
+        else if (!root._pendingManage) root.showActionError(stdout || "Command failed")
+        if (root._pendingManage) {
+          var pending = root._pendingManage
+          root._pendingManage = null
+          root.startManage(pending.kind, pending.args, pending.payload)
+          return
+        }
+        root.managing = false
         return
       }
+      root.managing = false
       var parsed = null
       try { parsed = JSON.parse(stdout) } catch (error) { parsed = null }
       if (parsed && parsed.ok === true) {

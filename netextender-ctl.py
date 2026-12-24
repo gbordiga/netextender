@@ -22,6 +22,9 @@ import time
 from pathlib import Path
 
 NXCLI = "/opt/netextender/nxcli"
+TESTED_CLI_VERSION = "10.3.6"
+CLI_VERSION = re.compile(r"Version\s+(\d+\.\d+\.\d+)(?:\((\d+)\))?")
+CLI_VERSION_CACHE = Path.home() / ".cache" / "gbordiga.netextender" / "cli-version"
 SECRET_TOOL = "/usr/bin/secret-tool"
 KEYRING_SERVICE = "gbordiga.netextender"
 KEYRING_TIMEOUT = 5
@@ -379,7 +382,8 @@ def profile_from_mapping(item):
     }
 
 
-def load_profiles_from_file(path=PROFILE_FILE):
+def load_profiles_from_file(path=None):
+    path = PROFILE_FILE if path is None else path
     try:
         raw = path.read_text(encoding="utf-8")
     except OSError:
@@ -533,6 +537,79 @@ def save_connection_password(name, password):
     return ""
 
 
+def normalized_server(value):
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    host, port = split_server(text if ":" in text else f"{text}:443")
+    if not host:
+        return text.lower()
+    return host.lower() if port == "443" else f"{host.lower()}:{port}"
+
+
+def profile_matches(profile, cleaned):
+    if not profile or profile.get("name") != cleaned.get("name"):
+        return False
+    if normalized_server(profile.get("server")) != normalized_server(cleaned.get("server")):
+        return False
+    if str(profile.get("username") or "") != str(cleaned.get("username") or ""):
+        return False
+    if str(profile.get("domain") or "").lower() != str(cleaned.get("domain") or "").lower():
+        return False
+    protocol = str(profile.get("protocol") or "").strip().lower()
+    wanted = str(cleaned.get("protocol") or "").strip().lower()
+    return (not protocol) or protocol == wanted
+
+
+def retain_connection_password(name, previous, password):
+    current = profile_identity(name)
+    if password:
+        if current != previous:
+            clear_password(*previous)
+        return save_connection_password(name, password)
+    if current == previous:
+        return ""
+    secret = lookup_password(*previous)
+    clear_password(*previous)
+    if not secret:
+        return ""
+    if not store_password(*current, secret):
+        return "The password could not be saved in the keyring"
+    return ""
+
+
+def password_rejected(text):
+    lower = (text or "").lower()
+    markers = (
+        "invalid password",
+        "incorrect password",
+        "wrong password",
+        "password is incorrect",
+        "password incorrect",
+        "password rejected",
+        "invalid credentials",
+        "invalid username or password",
+    )
+    return any(marker in lower for marker in markers)
+
+
+def hide_pty_echo(fd):
+    try:
+        attrs = termios.tcgetattr(fd)
+        attrs[3] = attrs[3] & ~termios.ECHO
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    except termios.error:
+        pass
+
+
+def redact_secret(text, secret):
+    value = str(text or "")
+    secret = str(secret or "")
+    if secret:
+        value = value.replace(secret, "<redacted>")
+    return value
+
+
 def load_profiles():
     from_file = load_profiles_from_file()
     if from_file is not None:
@@ -541,6 +618,56 @@ def load_profiles():
     if code != 0 and not output.strip():
         return []
     return parse_connection_table(output)
+
+
+def nxcli_binary():
+    if os.path.isfile(NXCLI):
+        return NXCLI
+    return shutil.which("nxcli")
+
+
+def parse_cli_version(text):
+    match = CLI_VERSION.search(text or "")
+    if not match:
+        return ""
+    return match.group(1)
+
+
+def cli_version_mismatch(version):
+    return bool(version) and version != TESTED_CLI_VERSION
+
+
+def cli_version():
+    binary = nxcli_binary()
+    if not binary:
+        return ""
+    try:
+        stamp = str(os.path.getmtime(binary))
+    except OSError:
+        stamp = ""
+    try:
+        cached = json.loads(CLI_VERSION_CACHE.read_text(encoding="utf-8"))
+        if (
+            isinstance(cached, dict)
+            and cached.get("binary") == binary
+            and cached.get("mtime") == stamp
+            and parse_cli_version("Version " + str(cached.get("version") or "")) == cached.get("version")
+        ):
+            return str(cached.get("version") or "")
+    except (OSError, json.JSONDecodeError):
+        pass
+    _code, output, error = run_nxcli(["version"], STATUS_TIMEOUT)
+    version = parse_cli_version(output or error)
+    if version:
+        try:
+            CLI_VERSION_CACHE.parent.mkdir(parents=True, exist_ok=True)
+            CLI_VERSION_CACHE.write_text(
+                json.dumps({"binary": binary, "mtime": stamp, "version": version}),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+    return version
 
 
 def snapshot():
@@ -588,11 +715,15 @@ def snapshot():
         elif len(profiles) == 1:
             info["connection"] = profiles[0].get("name") or ""
     dns_suffix = suffix_text(info.get("dnsSuffix")) if connected else ""
+    version = cli_version() if installed else ""
     return {
         "ok": error == "",
         "installed": installed,
         "service": service,
         "connected": connected,
+        "cliVersion": version,
+        "testedCliVersion": TESTED_CLI_VERSION,
+        "cliVersionMismatch": cli_version_mismatch(version),
         "connection": clip(info.get("connection"), 64),
         "server": clip(info.get("server"), 128),
         "dnsSuffix": dns_suffix,
@@ -1117,25 +1248,19 @@ def edit_connection(payload):
         log_at=log_offset(),
     )
     updated = result if result.get("ok") else None
-    if updated is None and "Disconnect" in str(result.get("message") or ""):
+    message = str(result.get("message") or "")
+    if updated is None and "Disconnect" in message:
         return result
-    if updated is None:
+    failed = "failed" in message.lower() or "cancel edit" in message.lower()
+    if updated is None and not failed:
         profiles = load_profiles_from_file() or []
         for profile in profiles:
-            if profile.get("name") != cleaned["name"]:
-                continue
-            server_ok = cleaned["server"].split(":")[0] in str(profile.get("server") or "")
-            user_ok = str(profile.get("username") or "") == cleaned["username"]
-            domain_ok = (not cleaned["domain"]) or str(profile.get("domain") or "").lower() == cleaned["domain"].lower()
-            if server_ok and user_ok and domain_ok:
+            if profile_matches(profile, cleaned):
                 updated = {"ok": True, "message": "Connection updated"}
                 break
     if updated is None:
-        return {"ok": False, "message": result.get("message") or "Could not update the connection"}
-    current = profile_identity(cleaned["name"])
-    if current != previous:
-        clear_password(*previous)
-    warning = save_connection_password(cleaned["name"], password)
+        return {"ok": False, "message": message or "Could not update the connection"}
+    warning = retain_connection_password(cleaned["name"], previous, password)
     if warning:
         updated["warning"] = warning
     return updated
@@ -1177,8 +1302,15 @@ def drive_settings(wanted):
         except OSError:
             os._exit(127)
     output = bytearray()
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + 40
     answered = set()
+    answered_at = 0
+    applied = {
+        "mtu": current["mtu"],
+        "forceTls12Only": current["forceTls12Only"],
+        "disableAutoUpgrade": current["disableAutoUpgrade"],
+        "browser": current["browser"],
+    }
     try:
         while True:
             remaining = deadline - time.monotonic()
@@ -1194,28 +1326,28 @@ def drive_settings(wanted):
                 if not chunk:
                     break
                 output.extend(chunk)
-            text = strip_term(bytes(output[-4000:]).decode("utf-8", "replace"))
-            lower = text.lower()
-            if connected_banner(text) and "index of property" not in lower:
+            text = strip_term(bytes(output[:MAX_OUTPUT]).decode("utf-8", "replace"))
+            fresh = text[answered_at:] if answered_at <= len(text) else text
+            lower = fresh.lower()
+            if connected_banner(text) and "index of property" not in text.lower():
                 kill_and_reap(pid)
                 return {"ok": False, "message": "Disconnect NetExtender before changing settings"}
             reply = None
             key = None
             if "index of property" in lower and "menu" not in answered:
-                # Apply one changed property per visit, then quit and repeat if needed.
-                if current["mtu"] != wanted["mtu"]:
+                if applied["mtu"] != wanted["mtu"]:
                     reply, key = "1\n", "menu"
-                elif current["forceTls12Only"] != wanted["forceTls12Only"]:
+                elif applied["forceTls12Only"] != wanted["forceTls12Only"]:
                     reply, key = "2\n", "menu"
-                elif current["disableAutoUpgrade"] != wanted["disableAutoUpgrade"]:
+                elif applied["disableAutoUpgrade"] != wanted["disableAutoUpgrade"]:
                     reply, key = "3\n", "menu"
-                elif current["browser"] != wanted["browser"]:
+                elif str(applied["browser"]) != str(wanted["browser"]):
                     reply, key = "4\n", "menu"
                 else:
                     reply, key = "Q\n", "quit"
             elif "mtu value" in lower and "mtu" not in answered:
                 reply, key = f"{wanted['mtu']}\n", "mtu"
-            elif ("force tls" in lower or "[y]es" in lower or "yes or" in lower) and "tls" not in answered and "mtu" in answered:
+            elif "force tls" in lower and "tls" not in answered:
                 reply, key = ("Y\n" if wanted["forceTls12Only"] else "N\n"), "tls"
             elif "auto upgrade" in lower and "upgrade" not in answered:
                 reply, key = ("Y\n" if wanted["disableAutoUpgrade"] else "N\n"), "upgrade"
@@ -1224,9 +1356,17 @@ def drive_settings(wanted):
             if reply is not None:
                 os.write(fd, reply.encode("utf-8"))
                 answered.add(key)
+                answered_at = len(text)
                 if key != "menu":
                     answered.discard("menu")
-                    current = dict(wanted)
+                    if key == "mtu":
+                        applied["mtu"] = wanted["mtu"]
+                    elif key == "tls":
+                        applied["forceTls12Only"] = wanted["forceTls12Only"]
+                    elif key == "upgrade":
+                        applied["disableAutoUpgrade"] = wanted["disableAutoUpgrade"]
+                    elif key == "browser":
+                        applied["browser"] = wanted["browser"]
             waited = os.waitpid(pid, os.WNOHANG)
             if waited[0]:
                 break
@@ -1301,6 +1441,7 @@ def drive_nxcli(args, prompt_check, answer, timeout, success_tokens=()):
             os.execve(binary, [binary, *args], env)
         except OSError:
             os._exit(127)
+    hide_pty_echo(fd)
     output = bytearray()
     deadline = time.monotonic() + timeout
     answered = False
@@ -1338,7 +1479,7 @@ def drive_nxcli(args, prompt_check, answer, timeout, success_tokens=()):
             os.close(fd)
         except OSError:
             pass
-    text = strip_term(bytes(output[:MAX_OUTPUT]).decode("utf-8", "replace"))
+    text = redact_secret(strip_term(bytes(output[:MAX_OUTPUT]).decode("utf-8", "replace")), answer)
     lower = text.lower()
     ok = "fail" not in lower and "invalid" not in lower and "error" not in lower
     if success_tokens and not any(token in lower for token in success_tokens):
@@ -1561,12 +1702,7 @@ def connect_session(name):
             os.execve(binary, [binary, "connect", name], env)
         except OSError:
             os._exit(127)
-    try:
-        attrs = termios.tcgetattr(fd)
-        attrs[3] = attrs[3] & ~termios.ECHO
-        termios.tcsetattr(fd, termios.TCSANOW, attrs)
-    except termios.error:
-        pass
+    hide_pty_echo(fd)
 
     def stop(_signum=None, _frame=None):
         kill_and_reap(pid)
@@ -1583,6 +1719,7 @@ def connect_session(name):
     notice_shown = False
     identity = profile_identity(name)
     used_saved = False
+    password_was_rejected = False
     emit({"event": "status", "message": "Connecting"})
     try:
         while True:
@@ -1605,6 +1742,8 @@ def connect_session(name):
             text = strip_term(bytes(output).decode("utf-8", "replace"))
             prompt = classify_prompt(text[answered_at:])
             if prompt and prompt["prompt"] != last_prompt and prompt["kind"] != "status":
+                if used_saved and prompt.get("kind") == "password" and prompt.get("saveable"):
+                    password_was_rejected = True
                 saved = ""
                 if prompt.get("saveable") and not used_saved:
                     saved = lookup_password(*identity)
@@ -1677,7 +1816,7 @@ def connect_session(name):
     if login_failed(text):
         ok = False
         message = "Login failed"
-    if used_saved and not ok:
+    if used_saved and not ok and (password_was_rejected or password_rejected(text)):
         clear_password(*identity)
         message = "The saved password was rejected"
     emit({"event": "done", "ok": ok, "message": message})
@@ -1695,8 +1834,9 @@ def main(argv):
         emit(snapshot())
         return 0
     if command == "disconnect":
-        emit(disconnect())
-        return 0
+        result = disconnect()
+        emit(result)
+        return 0 if result.get("ok") else 2
     if command in ("connect", "connect-session"):
         name = argv[2] if len(argv) > 2 else ""
         return connect_session(name)
