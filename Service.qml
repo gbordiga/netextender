@@ -43,6 +43,10 @@ Item {
   property bool adding: false
   property bool managing: false
   property bool needsTrust: false
+  property string trustCertServer: ""
+  property string trustCertFingerprint: ""
+  property string trustCertSubject: ""
+  property string trustCertIssuer: ""
   property bool statusReady: false
   property bool lastErrorSticky: false
   property bool loginActive: false
@@ -118,6 +122,27 @@ Item {
   function clearActionError() {
     lastErrorSticky = false
     lastError = ""
+  }
+
+  function clearTrustPrompt() {
+    needsTrust = false
+    trustCertServer = ""
+    trustCertFingerprint = ""
+    trustCertSubject = ""
+    trustCertIssuer = ""
+  }
+
+  function applyTrustPrompt(parsed) {
+    if (parsed && parsed.needsTrust === true) {
+      const cert = parsed.certIdentity || ({})
+      needsTrust = true
+      trustCertServer = Model.plainText(cert.server, 128)
+      trustCertFingerprint = Model.plainText(cert.sha256, 120)
+      trustCertSubject = Model.plainText(cert.subject, 120)
+      trustCertIssuer = Model.plainText(cert.issuer, 120)
+    } else {
+      clearTrustPrompt()
+    }
   }
 
   function applyStatus(raw) {
@@ -327,7 +352,6 @@ Item {
       return
     }
     adding = true
-    needsTrust = false
     clearActionError()
     _addSettled = false
     _addOutput = ""
@@ -496,12 +520,12 @@ Item {
       var parsed = null
       try { parsed = JSON.parse(stdout) } catch (error) { parsed = null }
       if (parsed && parsed.ok === true) {
-        root.needsTrust = false
+        root.clearTrustPrompt()
         root.clearActionError()
         if (parsed.warning) root.showActionError(parsed.warning)
         root.addFinished(true)
       } else {
-        root.needsTrust = !!(parsed && parsed.needsTrust)
+        root.applyTrustPrompt(parsed)
         root.showActionError((parsed && parsed.message) || stdout || "Could not add the connection")
         root.addFinished(false)
       }
@@ -539,6 +563,7 @@ Item {
       var parsed = null
       try { parsed = JSON.parse(stdout) } catch (error) { parsed = null }
       if (parsed && parsed.ok === true) {
+        if (root._manageKind === "edit") root.clearTrustPrompt()
         root.clearActionError()
         if (parsed.warning) root.showActionError(parsed.warning)
         if (parsed.path) {
@@ -547,6 +572,7 @@ Item {
         }
         root.manageFinished(true, root._manageKind)
       } else {
+        if (root._manageKind === "edit") root.applyTrustPrompt(parsed)
         root.showActionError((parsed && parsed.message) || stdout || "Command failed")
         root.manageFinished(false, root._manageKind)
       }

@@ -289,7 +289,7 @@ Panel {
     formPasswordSaved = false
     formProtocol = "Auto"
     cursorActive = false
-    nx.needsTrust = false
+    nx.clearTrustPrompt()
     nx.clearActionError()
     Qt.callLater(function() {
       if (loadedPanel && loadedPanel.nameField)
@@ -317,7 +317,7 @@ Panel {
     if (formProtocol === "auto") formProtocol = "Auto"
     formTrust = false
     cursorActive = false
-    nx.needsTrust = false
+    nx.clearTrustPrompt()
     nx.clearActionError()
     Qt.callLater(function() {
       if (loadedPanel && loadedPanel.serverField)
@@ -407,7 +407,7 @@ Panel {
     formTrust = false
     formPassword = ""
     formPasswordSaved = false
-    nx.needsTrust = false
+    nx.clearTrustPrompt()
     Qt.callLater(function() { if (loadedPanel) loadedPanel.forceActiveFocus() })
   }
 
@@ -426,6 +426,7 @@ Panel {
       domain: formDomain,
       protocol: formProtocol,
       trust: formTrust,
+      trustedFingerprint: formTrust ? nx.trustCertFingerprint : "",
       password: formPassword
     }
     if (formMode === "edit") nx.editProfile(fields)
@@ -604,7 +605,7 @@ Panel {
     formOpen = false
     formTrust = false
     formPassword = ""
-    nx.needsTrust = false
+    nx.clearTrustPrompt()
     page = "main"
     detailsOpen = false
   }
@@ -640,7 +641,7 @@ Panel {
         root.formProtocol = "Auto"
         root.closeForm()
       } else {
-        if (nx.needsTrust) root.formTrust = true
+        if (nx.needsTrust) root.formTrust = false
         Qt.callLater(function() {
           if (root.formError) root.scrollItemIntoView(root.formError)
         })
@@ -648,6 +649,7 @@ Panel {
     }
     function onManageFinished(ok, kind) {
       if (ok && kind === "edit") root.closeForm()
+      if (!ok && kind === "edit" && nx.needsTrust) root.formTrust = false
       if (ok && (kind === "settings" || kind === "proxy")) root.loadManageFields()
       if (ok && kind === "cert-add") {
         root.certPassword = ""
@@ -1173,7 +1175,13 @@ Panel {
               foreground: root.foreground
               font.family: root.fontFamily
               enabled: !nx.adding
-              onTextChanged: root.formServer = text
+              onTextChanged: {
+                if (root.formServer !== text) {
+                  root.formServer = text
+                  root.formTrust = false
+                  nx.clearTrustPrompt()
+                }
+              }
               Keys.onReturnPressed: usernameField.forceActiveFocus()
               Keys.onEscapePressed: root.dismissForm()
             }
@@ -1232,17 +1240,82 @@ Panel {
               }
             }
 
+            BorderSurface {
+              visible: nx.needsTrust && nx.trustCertFingerprint !== ""
+              width: parent.width
+              radius: Style.cornerRadius
+              color: Style.normalFillFor(root.foreground)
+              borderSpec: Border.flat(root.foreground, Style.normalBorderWidth)
+              implicitHeight: certPromptBody.implicitHeight + Style.space(16)
+
+              Column {
+                id: certPromptBody
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: Style.space(10)
+                anchors.rightMargin: Style.space(10)
+                spacing: Style.space(4)
+
+                Text {
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  text: strings.t("form.certTitle")
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: root.styleFont.bodySmall
+                  font.bold: true
+                  wrapMode: Text.WordWrap
+                }
+
+                InfoPair {
+                  visible: nx.trustCertServer !== ""
+                  label: strings.t("status.server")
+                  value: nx.trustCertServer
+                }
+
+                InfoPair {
+                  visible: nx.trustCertSubject !== ""
+                  label: strings.t("form.certSubject")
+                  value: nx.trustCertSubject
+                }
+
+                InfoPair {
+                  visible: nx.trustCertIssuer !== ""
+                  label: strings.t("form.certIssuer")
+                  value: nx.trustCertIssuer
+                }
+
+                Text {
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  text: strings.t("form.certFingerprint")
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: root.styleFont.caption
+                }
+
+                Text {
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  text: nx.trustCertFingerprint
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: root.styleFont.caption
+                  wrapMode: Text.WrapAnywhere
+                }
+              }
+            }
+
             Toggle {
+              visible: nx.needsTrust && nx.trustCertFingerprint !== ""
               width: parent.width
               label: strings.t("form.trust")
-              description: nx.needsTrust ? strings.t("form.trustNeeded") : strings.t("form.trustHelp")
+              description: strings.t("form.trustNeeded")
               checked: root.formTrust
               foreground: root.foreground
               fontFamily: root.fontFamily
-              onClicked: {
-                root.formTrust = !root.formTrust
-                if (!root.formTrust) nx.needsTrust = false
-              }
+              onClicked: root.formTrust = !root.formTrust
             }
 
             Row {

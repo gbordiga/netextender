@@ -8,6 +8,7 @@ helper's JSON.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pty
@@ -15,7 +16,11 @@ import re
 import select
 import shutil
 import signal
+import socket
+import ssl
+import stat
 import subprocess
+import tempfile
 import termios
 import sys
 import time
@@ -50,8 +55,11 @@ MAX_OUTPUT = 65536
 SERVICE_LOG = Path("/var/log/SonicWall/NetExtender/neservice.log")
 SETTING_FILE = Path("/etc/SonicWall/NetExtender/Config/setting.json")
 USER_LOG_DIR = Path.home() / ".SonicWall" / "NetExtender" / "log"
+LOG_EXPORT_ROOT = None
 LOGIN_TIMEOUT = 300
+CERT_PROBE_TIMEOUT = 4
 SAFE_CERT_ID = re.compile(r"^[0-9]{1,4}$")
+SAFE_FINGERPRINT = re.compile(r"^[0-9A-Fa-f]{64}$")
 SAFE_ANSWER = re.compile(r"^[^\x00-\x08\x0b\x0c\x0e-\x1f]{0,128}$")
 DOMAIN_ROW = re.compile(
     r"^\|\s*(\d+)\s*\|\s*([^|]*?)\s*\|\s*([^|]*?)\s*\|",
@@ -791,14 +799,92 @@ def validate_add(payload):
     if protocol_key not in PROTOCOLS:
         return None, "Protocol must be Auto, WireGuard, TLS, or DTLS"
     server = host if port == "443" else f"{host}:{port}"
+    trust = payload.get("trust") is True
+    trusted_fp = normalize_fingerprint(payload.get("trustedFingerprint"))
+    if trust and not trusted_fp:
+        return None, "Verify and confirm the server certificate fingerprint before trusting it"
     return {
         "name": name,
         "server": server,
         "username": username,
         "domain": domain,
         "protocol": PROTOCOLS[protocol_key],
-        "trust": payload.get("trust") is True,
+        "trust": trust,
+        "trustedFingerprint": trusted_fp,
     }, ""
+
+
+def normalize_fingerprint(value):
+    cleaned = re.sub(r"[:\s-]+", "", str(value or "")).upper()
+    if not SAFE_FINGERPRINT.match(cleaned):
+        return ""
+    return ":".join(cleaned[i : i + 2] for i in range(0, 64, 2))
+
+
+def probe_server_cert_identity(server):
+    host, port = split_server(server)
+    if not host:
+        return None
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    try:
+        with socket.create_connection((host, int(port)), timeout=CERT_PROBE_TIMEOUT) as raw_sock:
+            with ctx.wrap_socket(raw_sock, server_hostname=host) as tls_sock:
+                der = tls_sock.getpeercert(binary_form=True)
+    except OSError:
+        return None
+    if not der:
+        return None
+    digest = hashlib.sha256(der).hexdigest().upper()
+    return {
+        "server": clip(server, 128),
+        "sha256": ":".join(digest[i : i + 2] for i in range(0, 64, 2)),
+        "subject": "",
+        "issuer": "",
+    }
+
+
+def parse_cert_details(text):
+    subject = ""
+    issuer = ""
+    fingerprint = ""
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if not subject:
+            m = re.match(r"^(?:Subject|Common Name|CN)\s*:\s*(.+)$", stripped, re.I)
+            if m:
+                subject = clip(m.group(1), 120)
+        if not issuer:
+            m = re.match(r"^(?:Issuer)\s*:\s*(.+)$", stripped, re.I)
+            if m:
+                issuer = clip(m.group(1), 120)
+        if not fingerprint:
+            m = re.search(r"SHA-?256(?:\s+Fingerprint)?\s*[:=]\s*([0-9A-Fa-f:\s-]{64,96})", stripped, re.I)
+            if m:
+                fingerprint = normalize_fingerprint(m.group(1))
+    return subject, issuer, fingerprint
+
+
+def build_cert_identity(text, server, log_text=""):
+    subject, issuer, parsed_fp = parse_cert_details(f"{text or ''}\n{log_text or ''}")
+    probed = probe_server_cert_identity(server)
+    sha256 = (probed or {}).get("sha256") or parsed_fp
+    return {
+        "server": clip(server, 128),
+        "sha256": sha256,
+        "subject": subject or (probed or {}).get("subject") or "",
+        "issuer": issuer or (probed or {}).get("issuer") or "",
+    }
+
+
+def verify_trusted_certificate(server, expected_fp):
+    probed = probe_server_cert_identity(server)
+    if not probed or not probed.get("sha256"):
+        return False, None, "Could not read the server certificate fingerprint"
+    if normalize_fingerprint(probed["sha256"]) != normalize_fingerprint(expected_fp):
+        return False, probed, "The server certificate changed and was not trusted"
+    return True, probed, ""
 
 
 def parse_domain_choices(text):
@@ -905,12 +991,14 @@ def finish_add(text, name, server, trust, existed, log_at):
     if "has been connected" in lower and "is added" not in lower and not saved_now:
         return {"ok": False, "message": "Disconnect NetExtender before adding a connection"}
     if "is added" in lower or saved_now:
-        if (not trust) and certificate_untrusted(text, server, log_since(log_at)):
+        log_text = log_since(log_at)
+        if (not trust) and certificate_untrusted(text, server, log_text):
             if saved_now or profile_saved(name):
                 delete_connection(name)
             return {
                 "ok": False,
                 "needsTrust": True,
+                "certIdentity": build_cert_identity(text, server, log_text),
                 "message": "The server certificate is not trusted yet",
             }
         return {"ok": True, "message": "Connection added"}
@@ -977,10 +1065,31 @@ def run_nxcli_add(args, domain, trust, timeout, name="", server="", existed=Fals
                 return {"ok": False, "message": "NetExtender is still waiting for the verification code"}
             elif "do you want to proceed" in lower and not trusted:
                 if not trust:
+                    if "view certificate" in lower:
+                        try:
+                            os.write(fd, b"V\n")
+                        except OSError:
+                            pass
+                        view_deadline = time.monotonic() + 1.5
+                        while time.monotonic() < view_deadline:
+                            r, _, _ = select.select([fd], [], [], 0.2)
+                            if not r:
+                                break
+                            try:
+                                extra = os.read(fd, 8192)
+                            except OSError:
+                                break
+                            if not extra:
+                                break
+                            output.extend(extra)
+                            if len(output) > MAX_OUTPUT:
+                                break
+                        text = strip_term(bytes(output[:MAX_OUTPUT]).decode("utf-8", "replace"))
                     kill_and_reap(pid)
                     return {
                         "ok": False,
                         "needsTrust": True,
+                        "certIdentity": build_cert_identity(text, server, log_since(log_at)),
                         "message": "The server certificate is not trusted yet",
                     }
                 os.write(fd, b"T\n")
@@ -1019,6 +1128,16 @@ def add_connection(payload):
     password, password_error = connection_password(payload)
     if password_error:
         return {"ok": False, "message": password_error}
+    if cleaned["trust"]:
+        matched, current_identity, cert_error = verify_trusted_certificate(
+            cleaned["server"], cleaned["trustedFingerprint"]
+        )
+        if not matched:
+            resp = {"ok": False, "message": cert_error}
+            if current_identity and current_identity.get("sha256"):
+                resp["needsTrust"] = True
+                resp["certIdentity"] = current_identity
+            return resp
     if not release_pending_login():
         return {"ok": False, "message": "NetExtender is still waiting for the verification code"}
     # nxcli ignores -d and then saves an empty domain. The interactive
@@ -1175,18 +1294,79 @@ def recent_log(limit=40):
     return lines[-limit:]
 
 
+def log_export_root():
+    if LOG_EXPORT_ROOT is not None:
+        return Path(LOG_EXPORT_ROOT)
+    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
+    state_base = Path(xdg_state) if xdg_state and Path(xdg_state).is_absolute() else (Path.home() / ".local" / "state")
+    return state_base / "io.github.gbordiga.nx-vpn-panel" / "logs"
+
+
+def ensure_private_dir(path):
+    target = Path(path)
+    if not target.is_absolute():
+        return False
+    # Refuse symlinks on the target and its app-owned parent.
+    chain = [target.parent, target]
+    if not target.parent.parent.exists():
+        try:
+            target.parent.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        except OSError:
+            return False
+    uid = os.getuid()
+    for directory in chain:
+        if directory.is_symlink():
+            return False
+        if not directory.exists():
+            try:
+                os.mkdir(directory, 0o700)
+            except FileExistsError:
+                pass
+            except OSError:
+                return False
+        try:
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:
+            return False
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
+                return False
+            if stat.S_IMODE(st.st_mode) & 0o077:
+                os.fchmod(fd, 0o700)
+                st = os.fstat(fd)
+                if stat.S_IMODE(st.st_mode) & 0o077:
+                    return False
+        except OSError:
+            return False
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    return True
+
+
 def export_logs():
-    target = Path.home() / "Downloads" / "netextender-logs"
+    root = log_export_root()
+    if not ensure_private_dir(root):
+        return {"ok": False, "message": "Could not create the log export folder"}
     try:
-        target.mkdir(parents=True, exist_ok=True)
+        target = Path(tempfile.mkdtemp(prefix="export-", dir=str(root)))
+        os.chmod(target, 0o700)
     except OSError:
         return {"ok": False, "message": "Could not create the log export folder"}
     code, output, error = run_nxcli(["log", "export", "-p", str(target)], 40)
     ok = code == 0 and "fail" not in output.lower()
+    if not ok:
+        try:
+            target.rmdir()
+        except OSError:
+            pass
     return {
         "ok": ok,
         "message": clip(output or error or ("Logs exported" if ok else "Could not export logs"), 200),
-        "path": str(target),
+        "path": str(target) if ok else "",
     }
 
 
@@ -1201,6 +1381,16 @@ def delete_profile(name):
         return {"ok": False, "message": "Unsafe connection name"}
     if session_connected():
         return {"ok": False, "message": "Disconnect NetExtender before changing a connection"}
+    if cleaned["trust"]:
+        matched, current_identity, cert_error = verify_trusted_certificate(
+            cleaned["server"], cleaned["trustedFingerprint"]
+        )
+        if not matched:
+            resp = {"ok": False, "message": cert_error}
+            if current_identity and current_identity.get("sha256"):
+                resp["needsTrust"] = True
+                resp["certIdentity"] = current_identity
+            return resp
     if not release_pending_login():
         return {"ok": False, "message": "NetExtender is still waiting for the verification code"}
     identity = profile_identity(name)
@@ -1235,6 +1425,16 @@ def edit_connection(payload):
         return {"ok": False, "message": password_error}
     if session_connected():
         return {"ok": False, "message": "Disconnect NetExtender before changing a connection"}
+    if cleaned["trust"]:
+        matched, current_identity, cert_error = verify_trusted_certificate(
+            cleaned["server"], cleaned["trustedFingerprint"]
+        )
+        if not matched:
+            resp = {"ok": False, "message": cert_error}
+            if current_identity and current_identity.get("sha256"):
+                resp["needsTrust"] = True
+                resp["certIdentity"] = current_identity
+            return resp
     if not release_pending_login():
         return {"ok": False, "message": "NetExtender is still waiting for the verification code"}
     if not profile_saved(cleaned["name"]):

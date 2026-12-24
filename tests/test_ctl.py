@@ -321,9 +321,16 @@ class CertificateGateTest(unittest.TestCase):
             old_profile = ctl.PROFILE_FILE
             old_log = ctl.SERVICE_LOG
             old_delete = ctl.delete_connection
+            old_probe = ctl.probe_server_cert_identity
             ctl.PROFILE_FILE = profile
             ctl.SERVICE_LOG = log
             ctl.delete_connection = fake_delete
+            ctl.probe_server_cert_identity = lambda server: {
+                "server": server,
+                "sha256": "AA:" * 31 + "AA",
+                "subject": "CN=vpn.example.test",
+                "issuer": "CN=Example CA",
+            }
             try:
                 result = ctl.finish_add(
                     "Connection office is added",
@@ -337,8 +344,10 @@ class CertificateGateTest(unittest.TestCase):
                 ctl.PROFILE_FILE = old_profile
                 ctl.SERVICE_LOG = old_log
                 ctl.delete_connection = old_delete
+                ctl.probe_server_cert_identity = old_probe
         self.assertFalse(result["ok"])
         self.assertTrue(result["needsTrust"])
+        self.assertEqual(result["certIdentity"]["sha256"], "AA:" * 31 + "AA")
         self.assertEqual(deleted, ["office"])
 
     def test_connected_banner_is_not_treated_as_a_saved_profile(self):
@@ -799,7 +808,9 @@ class QmlSinkTest(unittest.TestCase):
         service = (ROOT / "Service.qml").read_text(encoding="utf-8")
         self.assertIn("trust: formTrust,", panel)
         self.assertNotIn("trust: formTrust || nx.needsTrust", panel)
-        self.assertIn("if (!root.formTrust) nx.needsTrust = false", panel)
+        self.assertNotIn("if (nx.needsTrust) root.formTrust = true", panel)
+        self.assertIn("if (nx.needsTrust) root.formTrust = false", panel)
+        self.assertIn("trustedFingerprint: formTrust ? nx.trustCertFingerprint : \"\"", panel)
         self.assertIn("function connectVpn(): string {\n      if (root.active) return \"ok\"", panel)
         self.assertNotIn("function connectVpn(): string { root.toggleVpn(); return \"ok\" }", panel)
         self.assertIn("property real sentBytes: 0", service)
@@ -1104,6 +1115,110 @@ class ReviewFixTest(unittest.TestCase):
             self.assertIn(key, english)
             self.assertIn(key, italian)
         self.assertEqual(set(english), set(italian))
+
+    def test_trust_requires_confirmed_matching_certificate_fingerprint(self):
+        fp_a = "AA:" * 31 + "AA"
+        fp_b = "BB:" * 31 + "BB"
+        cleaned, error = ctl.validate_add({
+            "name": "office",
+            "server": "vpn.example.test",
+            "protocol": "TLS",
+            "trust": True,
+        })
+        self.assertIsNone(cleaned)
+        self.assertIn("fingerprint", error.lower())
+
+        cleaned, error = ctl.validate_add({
+            "name": "office",
+            "server": "vpn.example.test",
+            "protocol": "TLS",
+            "trust": True,
+            "trustedFingerprint": fp_a,
+        })
+        self.assertEqual(error, "")
+        self.assertEqual(cleaned["trustedFingerprint"], fp_a)
+
+        old_probe = ctl.probe_server_cert_identity
+        old_release = ctl.release_pending_login
+        old_add = ctl.run_nxcli_add
+        called = []
+        ctl.release_pending_login = lambda: True
+        ctl.run_nxcli_add = lambda *args, **kwargs: called.append(args) or {"ok": True, "message": "Connection added"}
+        try:
+            ctl.probe_server_cert_identity = lambda server: {
+                "server": server, "sha256": fp_b, "subject": "CN=vpn.example.test", "issuer": "CN=CA"
+            }
+            res_mismatch = ctl.add_connection({
+                "name": "office",
+                "server": "vpn.example.test",
+                "protocol": "TLS",
+                "trust": True,
+                "trustedFingerprint": fp_a,
+            })
+            self.assertFalse(res_mismatch["ok"])
+            self.assertTrue(res_mismatch["needsTrust"])
+            self.assertEqual(res_mismatch["certIdentity"]["sha256"], fp_b)
+            self.assertEqual(called, [])
+
+            ctl.probe_server_cert_identity = lambda server: {
+                "server": server, "sha256": fp_a, "subject": "CN=vpn.example.test", "issuer": "CN=CA"
+            }
+            res_match = ctl.add_connection({
+                "name": "office",
+                "server": "vpn.example.test",
+                "protocol": "TLS",
+                "trust": True,
+                "trustedFingerprint": fp_a,
+            })
+            self.assertTrue(res_match["ok"])
+            self.assertEqual(len(called), 1)
+        finally:
+            ctl.probe_server_cert_identity = old_probe
+            ctl.release_pending_login = old_release
+            ctl.run_nxcli_add = old_add
+
+    def test_export_logs_uses_private_dir_and_refuses_symlinks(self):
+        import os
+        import stat
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            state_dir.mkdir(mode=0o755)
+            export_root = state_dir / "io.github.gbordiga.nx-vpn-panel" / "logs"
+
+            old_root = ctl.LOG_EXPORT_ROOT
+            old_run = ctl.run_nxcli
+            ctl.LOG_EXPORT_ROOT = export_root
+            ctl.run_nxcli = lambda args, timeout: (0, "Exported", "")
+            try:
+                res = ctl.export_logs()
+                self.assertTrue(res["ok"], res)
+                exported = Path(res["path"])
+                self.assertTrue(exported.is_dir())
+                self.assertEqual(exported.parent, export_root)
+                self.assertEqual(stat.S_IMODE(export_root.stat().st_mode), 0o700)
+                self.assertEqual(stat.S_IMODE(export_root.parent.stat().st_mode), 0o700)
+                self.assertEqual(stat.S_IMODE(exported.stat().st_mode), 0o700)
+
+                # Symlink at export root must be refused.
+                real_dir = Path(tmp) / "other"
+                real_dir.mkdir()
+                link_root = Path(tmp) / "app" / "logs"
+                link_root.parent.mkdir(mode=0o700)
+                os.symlink(real_dir, link_root)
+                ctl.LOG_EXPORT_ROOT = link_root
+                res_link = ctl.export_logs()
+                self.assertFalse(res_link["ok"])
+                self.assertEqual(res_link["message"], "Could not create the log export folder")
+
+                # Symlink at app parent dir must also be refused.
+                link_parent = Path(tmp) / "linked-app"
+                os.symlink(real_dir, link_parent)
+                ctl.LOG_EXPORT_ROOT = link_parent / "logs"
+                res_parent_link = ctl.export_logs()
+                self.assertFalse(res_parent_link["ok"])
+            finally:
+                ctl.LOG_EXPORT_ROOT = old_root
+                ctl.run_nxcli = old_run
 
 
 if __name__ == "__main__":

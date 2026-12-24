@@ -42,7 +42,7 @@ The panel saves, edits, and deletes connections. A settings icon to the left of 
 
 Changing a saved connection, certificate, settings, or proxy asks you to disconnect first, because `nxcli` ignores those commands while the tunnel is up.
 
-The widget checks NetExtender status on the interval in `refreshIntervalSec` (default 15 seconds, minimum 5). While the panel is open it checks every 2 seconds. Log export writes to `~/Downloads/netextender-logs`.
+The widget checks NetExtender status on the interval in `refreshIntervalSec` (default 15 seconds, minimum 5). While the panel is open it checks every 2 seconds. Log export writes to a private `0700` directory under `~/.local/state/io.github.gbordiga.nx-vpn-panel/logs`.
 
 ## Configure
 
