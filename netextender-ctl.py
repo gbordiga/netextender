@@ -749,6 +749,11 @@ def snapshot():
 
 
 def disconnect():
+    released = release_pending_login()
+    if not session_connected():
+        if released:
+            return {"ok": True, "message": "Disconnected"}
+        return {"ok": False, "message": "Disconnect failed"}
     code, output, error = run_nxcli(["disconnect"], DISCONNECT_TIMEOUT)
     text = clip(output or error, 200)
     ok = code == 0 and "fail" not in output.lower()
@@ -899,13 +904,16 @@ def add_args(cleaned):
     return args
 
 
-def finish_add(text, name, server, existed, log_at):
+def finish_add(text, name, server, existed, log_at, cert_warning=False):
     lower = (text or "").lower()
     saved_now = (not existed) and profile_saved(name)
     if "has been connected" in lower and "is added" not in lower and not saved_now:
         return {"ok": False, "message": "Disconnect NetExtender before adding a connection"}
-    if "is added" in lower or saved_now:
-        return {"ok": True, "message": "Connection added"}
+    if "is added" in lower or "update a connection" in lower or saved_now:
+        result = {"ok": True, "message": "Connection updated" if existed else "Connection added"}
+        if cert_warning or certificate_untrusted(text, server, log_since(log_at)):
+            result["warning"] = "The server certificate is not verified"
+        return result
     if "invalid server address" in lower:
         return {"ok": False, "message": "Invalid server address"}
     if "already" in lower and "exist" in lower:
@@ -917,7 +925,14 @@ def finish_add(text, name, server, existed, log_at):
     return {"ok": False, "message": clip(text or "Could not add the connection", 200)}
 
 
-def run_nxcli_add(args, domain, timeout, name="", server="", existed=False, log_at=0):
+def profile_domain(name):
+    for profile in load_profiles_from_file() or []:
+        if profile.get("name") == name:
+            return str(profile.get("domain") or "")
+    return ""
+
+
+def run_nxcli_add(args, domain, timeout, name="", server="", existed=False, log_at=0, clear_domain=False):
     binary = NXCLI if os.path.isfile(NXCLI) else shutil.which("nxcli")
     if not binary:
         return {"ok": False, "message": "nxcli is not installed"}
@@ -934,7 +949,12 @@ def run_nxcli_add(args, domain, timeout, name="", server="", existed=False, log_
     deadline = time.monotonic() + timeout
     status = None
     answered_domain = False
+    answered_username = False
     answered_save = False
+    cleared_domain_step = not clear_domain
+    menu_at = 0
+    answered_edit_menu = False
+    answered_confirm = False
     declined_cert = False
     oversized = False
     try:
@@ -943,7 +963,7 @@ def run_nxcli_add(args, domain, timeout, name="", server="", existed=False, log_
             if remaining <= 0:
                 kill_and_reap(pid)
                 text = strip_term(bytes(output[:MAX_OUTPUT]).decode("utf-8", "replace"))
-                return finish_add(text or "timed out", name, server, existed, log_at)
+                return finish_add(text or "timed out", name, server, existed, log_at, cert_warning=declined_cert)
             ready, _, _ = select.select([fd], [], [], min(0.25, remaining))
             if ready:
                 try:
@@ -955,17 +975,21 @@ def run_nxcli_add(args, domain, timeout, name="", server="", existed=False, log_
                 output.extend(chunk)
             text = strip_term(bytes(output[:MAX_OUTPUT]).decode("utf-8", "replace"))
             lower = text.lower()
-            if (not answered_domain) and "please input domain name" in lower:
+            recent = lower[menu_at:]
+            if (not answered_domain) and "please input domain name" in recent:
                 os.write(fd, (domain + "\n").encode("utf-8"))
                 answered_domain = True
-            elif (not answered_domain) and "please select a domain" in lower:
-                choices = parse_domain_choices(text)
+            elif (not answered_domain) and "please select a domain" in recent:
+                choices = parse_domain_choices(text[menu_at:])
                 choice_id = choose_domain_id(choices, domain)
                 if choice_id is None:
                     kill_and_reap(pid)
                     return {"ok": False, "message": domain_choice_error(choices, domain)}
                 os.write(fd, (choice_id + "\n").encode("utf-8"))
                 answered_domain = True
+            elif (not answered_username) and "input username" in recent:
+                os.write(fd, b"\n")
+                answered_username = True
             elif otp_waiting(text):
                 kill_and_reap(pid)
                 return {"ok": False, "message": "NetExtender is still waiting for the verification code"}
@@ -977,6 +1001,16 @@ def run_nxcli_add(args, domain, timeout, name="", server="", existed=False, log_
             elif (not answered_save) and "save this connection anyway" in lower:
                 os.write(fd, b"Y\n")
                 answered_save = True
+            elif (not cleared_domain_step) and "what field do you want to edit" in lower:
+                os.write(fd, b"4\n")
+                cleared_domain_step = True
+                menu_at = len(lower)
+            elif cleared_domain_step and (not answered_edit_menu) and "what field do you want to edit" in recent:
+                os.write(fd, b"Q\n")
+                answered_edit_menu = True
+            elif (not answered_confirm) and "is that ok" in lower:
+                os.write(fd, b"y\n")
+                answered_confirm = True
             waited = os.waitpid(pid, os.WNOHANG)
             if waited[0]:
                 status = waited[1]
@@ -998,7 +1032,7 @@ def run_nxcli_add(args, domain, timeout, name="", server="", existed=False, log_
     text = strip_term(bytes(output[:MAX_OUTPUT]).decode("utf-8", "replace"))
     if oversized and "is added" not in text.lower():
         return {"ok": False, "message": "nxcli output was too large"}
-    return finish_add(text, name, server, existed, log_at)
+    return finish_add(text, name, server, existed, log_at, cert_warning=declined_cert)
 
 
 def add_connection(payload):
@@ -1176,15 +1210,32 @@ def ensure_private_dir(path):
     target = Path(path)
     if not target.is_absolute():
         return False
-    # Refuse symlinks on the target and its app-owned parent.
-    chain = [target.parent, target]
-    if not target.parent.parent.exists():
+    uid = os.getuid()
+    base = target.parent.parent
+    if base.is_symlink():
+        return False
+    if not base.exists():
         try:
-            target.parent.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+            base.mkdir(parents=True, mode=0o700, exist_ok=True)
         except OSError:
             return False
-    uid = os.getuid()
-    for directory in chain:
+    try:
+        base_fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return False
+    try:
+        base_st = os.fstat(base_fd)
+        if not stat.S_ISDIR(base_st.st_mode) or base_st.st_uid != uid:
+            return False
+    except OSError:
+        return False
+    finally:
+        try:
+            os.close(base_fd)
+        except OSError:
+            pass
+    # Refuse symlinks on the target and its app-owned parent.
+    for directory in (target.parent, target):
         if directory.is_symlink():
             return False
         if not directory.exists():
@@ -1301,7 +1352,11 @@ def edit_connection(payload):
     message = str(result.get("message") or "")
     if updated is None and "Disconnect" in message:
         return result
-    failed = "failed" in message.lower() or "cancel edit" in message.lower()
+    failed = (
+        "failed" in message.lower()
+        or "cancel edit" in message.lower()
+        or "not trusted" in message.lower()
+    )
     if updated is None and not failed:
         profiles = load_profiles_from_file() or []
         for profile in profiles:
@@ -1310,6 +1365,19 @@ def edit_connection(payload):
                 break
     if updated is None:
         return {"ok": False, "message": message or "Could not update the connection"}
+    if not cleaned["domain"] and profile_domain(cleaned["name"]):
+        cleared = run_nxcli_add(
+            ["connection", "edit", cleaned["name"]],
+            "",
+            ADD_TIMEOUT,
+            name=cleaned["name"],
+            server=cleaned["server"],
+            existed=True,
+            log_at=log_offset(),
+            clear_domain=True,
+        )
+        if not cleared.get("ok"):
+            return {"ok": False, "message": str(cleared.get("message") or "Could not update the connection")}
     warning = retain_connection_password(cleaned["name"], previous, password)
     if warning:
         updated["warning"] = warning
@@ -1574,28 +1642,48 @@ def otp_waiting(text):
     return "verification code" in lower or ("input passcode" in lower and "do you want to proceed" in lower)
 
 
-def pending_totp():
+def pending_login():
     _, raw, _ = run_nxcli(["status"], STATUS_TIMEOUT)
-    return "needtotp" in (raw or "").lower().replace(" ", "")
+    compact = (raw or "").lower().replace(" ", "")
+    return "needtotp" in compact or "statelogging" in compact
 
 
-def quit_nxcli(pid, fd, text):
+def pending_totp():
+    return pending_login()
+
+
+def wait_pid_exit(pid, timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            waited = os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            return True
+        if waited[0]:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def quit_nxcli(pid, fd, text=""):
     if otp_waiting(text):
         try:
             os.write(fd, b"Q\n")
         except OSError:
             pass
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline:
-            waited = os.waitpid(pid, os.WNOHANG)
-            if waited[0]:
-                return
-            time.sleep(0.05)
+        if wait_pid_exit(pid, 1.5):
+            return
+    try:
+        os.write(fd, b"\x03")
+    except OSError:
+        pass
+    if wait_pid_exit(pid, 2.0):
+        return
     kill_and_reap(pid)
 
 
 def release_pending_login():
-    if not pending_totp():
+    if not pending_login():
         return True
     binary = NXCLI if os.path.isfile(NXCLI) else shutil.which("nxcli")
     if not binary:
@@ -1610,7 +1698,8 @@ def release_pending_login():
         except OSError:
             os._exit(127)
     output = bytearray()
-    deadline = time.monotonic() + 5
+    started = time.monotonic()
+    deadline = started + 5
     answered = False
     try:
         while time.monotonic() < deadline:
@@ -1624,9 +1713,16 @@ def release_pending_login():
                     break
                 output.extend(chunk)
             text = strip_term(bytes(output).decode("utf-8", "replace"))
-            if (not answered) and otp_waiting(text):
-                os.write(fd, b"Q\n")
-                answered = True
+            if not answered:
+                if otp_waiting(text):
+                    os.write(fd, b"Q\n")
+                    answered = True
+                elif text and (classify_prompt(text) or time.monotonic() - started >= 0.6):
+                    os.write(fd, b"\x03")
+                    answered = True
+                elif time.monotonic() - started >= 1.5:
+                    os.write(fd, b"\x03")
+                    answered = True
             if os.waitpid(pid, os.WNOHANG)[0]:
                 break
         else:
@@ -1636,7 +1732,7 @@ def release_pending_login():
             os.close(fd)
         except OSError:
             pass
-    return not pending_totp()
+    return not pending_login()
 
 
 def passcode_menu_choice(prompt):
@@ -1760,6 +1856,9 @@ def connect_session(name):
     if session_connected():
         emit({"event": "done", "ok": False, "message": "Disconnect NetExtender before starting another connection"})
         return 2
+    if not release_pending_login():
+        emit({"event": "done", "ok": False, "message": "NetExtender is still waiting for the verification code"})
+        return 2
     binary = NXCLI if os.path.isfile(NXCLI) else shutil.which("nxcli")
     if not binary:
         emit({"event": "done", "ok": False, "message": "nxcli is not installed"})
@@ -1774,14 +1873,15 @@ def connect_session(name):
         except OSError:
             os._exit(127)
     hide_pty_echo(fd)
+    output = bytearray()
 
     def stop(_signum=None, _frame=None):
-        kill_and_reap(pid)
+        current = strip_term(bytes(output).decode("utf-8", "replace"))
+        quit_nxcli(pid, fd, current)
         raise SystemExit(1)
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    output = bytearray()
     deadline = time.monotonic() + LOGIN_TIMEOUT
     last_prompt = ""
     answered_at = 0
@@ -1796,7 +1896,8 @@ def connect_session(name):
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                kill_and_reap(pid)
+                current = strip_term(bytes(output).decode("utf-8", "replace"))
+                quit_nxcli(pid, fd, current)
                 emit({"event": "done", "ok": False, "message": "Login timed out"})
                 return 2
             ready, _, _ = select.select([fd, sys.stdin], [], [], min(0.25, remaining))
@@ -1862,8 +1963,8 @@ def connect_session(name):
                     return 2
                 answer = str(payload.get("answer") or "")
                 if not SAFE_ANSWER.match(answer):
+                    quit_nxcli(pid, fd, text)
                     emit({"event": "done", "ok": False, "message": "Login answer contains unsupported characters"})
-                    kill_and_reap(pid)
                     return 2
                 os.write(fd, (answer + "\n").encode("utf-8"))
                 answered_at = len(text)

@@ -436,6 +436,9 @@ class LoginPromptTest(unittest.TestCase):
             ).replace(
                 "def session_connected():\n    return bool(snapshot().get(\"connected\"))",
                 "def session_connected():\n    return False",
+            ).replace(
+                "def release_pending_login():\n    if not pending_login():",
+                "def release_pending_login():\n    return True\n    if not pending_login():",
             )
             fake_helper = Path(tmp) / "helper.py"
             fake_helper.write_text(source, encoding="utf-8")
@@ -1065,7 +1068,8 @@ class ReviewFixTest(unittest.TestCase):
         self.assertIn('strings.t("missing.title")', panel)
         self.assertIn('strings.t("missing.help")', panel)
         self.assertIn("visible: root.installed && root.page === \"main\" && !root.loginActive && !root.formOpen", panel)
-        self.assertIn("visible: !root.installed && !root.preview && nx.statusReady && root.page === \"main\" && !root.loginActive", panel)
+        self.assertIn("visible: !root.installed && !root.preview && nx.statusReady && nx.statusOk && root.page === \"main\" && !root.loginActive", panel)
+        self.assertIn("property bool statusOk: false", service)
         self.assertIn("if (!installed) return []", panel)
         self.assertIn("if (!installed || formOpen) return", panel)
         self.assertIn("if (!installed || formOpen || loginActive) return", panel)
@@ -1115,9 +1119,270 @@ class ReviewFixTest(unittest.TestCase):
                 ctl.LOG_EXPORT_ROOT = link_parent / "logs"
                 res_parent_link = ctl.export_logs()
                 self.assertFalse(res_parent_link["ok"])
+
+                # Symlink at XDG_STATE_HOME base dir must also be refused.
+                link_state = Path(tmp) / "linked-state"
+                os.symlink(real_dir, link_state)
+                ctl.LOG_EXPORT_ROOT = link_state / "io.github.gbordiga.nx-vpn-panel" / "logs"
+                res_state_link = ctl.export_logs()
+                self.assertFalse(res_state_link["ok"])
             finally:
                 ctl.LOG_EXPORT_ROOT = old_root
                 ctl.run_nxcli = old_run
+
+    def test_untrusted_edit_is_not_reported_as_updated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp) / "profile.json"
+            profile.write_text(json.dumps({"profiles": [{
+                "name": "office",
+                "server": "vpn.example.test",
+                "port": "443",
+                "username": "ada",
+                "domain": "Example",
+                "protocol": "TLS",
+            }]}), encoding="utf-8")
+            old_profile = ctl.PROFILE_FILE
+            old_connected = ctl.session_connected
+            old_release = ctl.release_pending_login
+            old_edit = ctl.run_nxcli_add
+            ctl.PROFILE_FILE = profile
+            ctl.session_connected = lambda: False
+            ctl.release_pending_login = lambda: True
+            ctl.run_nxcli_add = lambda *args, **kwargs: {
+                "ok": False,
+                "message": "The server certificate is not trusted",
+            }
+            try:
+                result = ctl.edit_connection({
+                    "name": "office",
+                    "server": "vpn.example.test",
+                    "username": "ada",
+                    "domain": "Example",
+                    "protocol": "TLS",
+                    "password": "",
+                })
+            finally:
+                ctl.PROFILE_FILE = old_profile
+                ctl.session_connected = old_connected
+                ctl.release_pending_login = old_release
+                ctl.run_nxcli_add = old_edit
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["message"], "The server certificate is not trusted")
+
+    def test_edit_answers_interactive_menu_and_confirmation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "nxcli"
+            binary.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "sys.stdout.write('What field do you want to edit?\\n[Q]Quit and Save: ')\n"
+                "sys.stdout.flush()\n"
+                "choice = sys.stdin.readline().strip().lower()\n"
+                "if choice != 'q':\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write('Is that OK? [y]es [n]o [e]xit: ')\n"
+                "sys.stdout.flush()\n"
+                "confirm = sys.stdin.readline().strip().lower()\n"
+                "if confirm != 'y':\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write('Update a connection that id = 1\\n')\n"
+                "sys.stdout.flush()\n",
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+            old_nxcli = ctl.NXCLI
+            old_log_since = ctl.log_since
+            ctl.NXCLI = str(binary)
+            ctl.log_since = lambda *args, **kwargs: ""
+            try:
+                result = ctl.run_nxcli_add(
+                    ["connection", "edit", "office", "-s", "vpn.example.test", "-v", "Auto", "-u", "ada", "-d", "CORP"],
+                    "CORP",
+                    5,
+                    name="office",
+                    server="vpn.example.test",
+                    existed=True,
+                    log_at=0,
+                )
+            finally:
+                ctl.NXCLI = old_nxcli
+                ctl.log_since = old_log_since
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["message"], "Connection updated")
+
+    def test_pending_login_detects_state_logging(self):
+        old_run = ctl.run_nxcli
+        try:
+            ctl.run_nxcli = lambda args, timeout: (0, "StateLogging\n", "")
+            self.assertTrue(ctl.pending_login())
+            ctl.run_nxcli = lambda args, timeout: (0, "NetExtender is disconnected.\n", "")
+            self.assertFalse(ctl.pending_login())
+        finally:
+            ctl.run_nxcli = old_run
+
+    def test_quit_nxcli_sends_ctrl_c_to_cancel_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "canceled"
+            script = Path(tmp) / "fake_nxcli.py"
+            script.write_text(
+                "#!/usr/bin/env python3\n"
+                "import signal, sys, time\n"
+                f"marker = {str(marker)!r}\n"
+                "def on_sigint(_s, _f):\n"
+                "    with open(marker, 'w', encoding='utf-8') as fh:\n"
+                "        fh.write('sigint')\n"
+                "    sys.exit(0)\n"
+                "signal.signal(signal.SIGINT, on_sigint)\n"
+                "sys.stdout.write('Input password of ada@CORP: ')\n"
+                "sys.stdout.flush()\n"
+                "time.sleep(10)\n",
+                encoding="utf-8",
+            )
+            script.chmod(0o755)
+            import os
+            import pty
+            import select
+            pid, fd = pty.fork()
+            if pid == 0:
+                os.execv(str(script), [str(script)])
+            try:
+                select.select([fd], [], [], 2)
+                os.read(fd, 4096)
+                ctl.quit_nxcli(pid, fd, "Input password of ada@CORP: ")
+            finally:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            self.assertTrue(marker.is_file())
+            self.assertEqual(marker.read_text(encoding="utf-8"), "sigint")
+
+    def test_edit_clear_domain_selects_field_4_and_choose_during_login(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "nxcli"
+            binary.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "sys.stdout.write('What field do you want to edit?\\n[4]Domain [Q]Quit and Save: ')\n"
+                "sys.stdout.flush()\n"
+                "if sys.stdin.readline().strip() != '4':\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write('| 0 | Choose During Login | |\\n| 1 | CORP | local |\\nPlease select a domain(id) to login: ')\n"
+                "sys.stdout.flush()\n"
+                "if sys.stdin.readline().strip() != '0':\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write('What field do you want to edit?\\n[4]Domain [Q]Quit and Save: ')\n"
+                "sys.stdout.flush()\n"
+                "if sys.stdin.readline().strip().lower() != 'q':\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write('Is that OK? [y]es [n]o [e]xit: ')\n"
+                "sys.stdout.flush()\n"
+                "if sys.stdin.readline().strip().lower() != 'y':\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write('Update a connection that id = 1\\n')\n"
+                "sys.stdout.flush()\n",
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+            old_nxcli = ctl.NXCLI
+            old_log_since = ctl.log_since
+            ctl.NXCLI = str(binary)
+            ctl.log_since = lambda *args, **kwargs: ""
+            try:
+                result = ctl.run_nxcli_add(
+                    ["connection", "edit", "office"],
+                    "",
+                    5,
+                    name="office",
+                    server="vpn.example.test",
+                    existed=True,
+                    log_at=0,
+                    clear_domain=True,
+                )
+            finally:
+                ctl.NXCLI = old_nxcli
+                ctl.log_since = old_log_since
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["message"], "Connection updated")
+
+    def test_add_untrusted_cert_saves_with_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "nxcli"
+            binary.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "sys.stdout.write('Server certificate issue: self signed\\nDo you want to proceed? (T:Trust, V:View Certificate, Q:Quit)')\n"
+                "sys.stdout.flush()\n"
+                "if sys.stdin.readline().strip().upper() != 'Q':\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write('Save this connection anyway? [Y/N]: ')\n"
+                "sys.stdout.flush()\n"
+                "if sys.stdin.readline().strip().upper() != 'Y':\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write('Connection office is added\\n')\n"
+                "sys.stdout.flush()\n",
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+            old_nxcli = ctl.NXCLI
+            old_log_since = ctl.log_since
+            ctl.NXCLI = str(binary)
+            ctl.log_since = lambda *args, **kwargs: ""
+            try:
+                result = ctl.run_nxcli_add(
+                    ["connection", "add", "office", "-s", "vpn.example.test", "-v", "Auto", "-u", "ada"],
+                    "CORP",
+                    5,
+                    name="office",
+                    server="vpn.example.test",
+                    existed=False,
+                    log_at=0,
+                )
+            finally:
+                ctl.NXCLI = old_nxcli
+                ctl.log_since = old_log_since
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["message"], "Connection added")
+        self.assertEqual(result.get("warning"), "The server certificate is not verified")
+
+    def test_add_without_username_answers_empty_username_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "nxcli"
+            binary.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "sys.stdout.write('| 0 | Choose During Login | |\\n| 1 | CORP | local |\\nPlease select a domain(id) to login: ')\n"
+                "sys.stdout.flush()\n"
+                "if sys.stdin.readline().strip() != '0':\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write('Input username: ')\n"
+                "sys.stdout.flush()\n"
+                "if sys.stdin.readline().strip() != '':\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write('Connection office is added.\\n')\n"
+                "sys.stdout.flush()\n",
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+            old_nxcli = ctl.NXCLI
+            old_log_since = ctl.log_since
+            ctl.NXCLI = str(binary)
+            ctl.log_since = lambda *args, **kwargs: ""
+            try:
+                result = ctl.run_nxcli_add(
+                    ["connection", "add", "office", "-s", "vpn.example.test", "-v", "Auto"],
+                    "",
+                    5,
+                    name="office",
+                    server="vpn.example.test",
+                    existed=False,
+                    log_at=0,
+                )
+            finally:
+                ctl.NXCLI = old_nxcli
+                ctl.log_since = old_log_since
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["message"], "Connection added")
 
 
 if __name__ == "__main__":

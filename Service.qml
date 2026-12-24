@@ -43,6 +43,7 @@ Item {
   property bool adding: false
   property bool managing: false
   property bool statusReady: false
+  property bool statusOk: false
   property bool lastErrorSticky: false
   property bool loginActive: false
   property string loginKind: ""
@@ -126,11 +127,13 @@ Item {
       parsed = JSON.parse(String(raw || ""))
     } catch (error) {
       statusReady = true
+      statusOk = false
       if (!lastErrorSticky) lastError = "Status error"
       statusText = "Status error"
       return
     }
     statusReady = true
+    statusOk = true
     installed = parsed.installed === true
     service = parsed.service === true
     connected = parsed.connected === true
@@ -188,6 +191,8 @@ Item {
       showActionError("Disconnect NetExtender before starting another connection")
       return
     }
+    loginCancelWatchdog.stop()
+    settleTimer.stop()
     connecting = true
     _desired = 1
     loginActive = true
@@ -215,14 +220,7 @@ Item {
   }
 
   function cancelLogin() {
-    if (!loginProcess.running) {
-      loginActive = false
-      connecting = false
-      _desired = -1
-      return
-    }
-    _loginSettled = true
-    loginProcess.write(JSON.stringify({ cancel: true }) + "\n")
+    settleTimer.stop()
     loginActive = false
     connecting = false
     _desired = -1
@@ -230,9 +228,20 @@ Item {
     loginPrompt = ""
     loginDetail = ""
     loginChoices = []
+    loginSecret = false
+    loginInfo = ""
+    if (!loginProcess.running) {
+      loginCancelWatchdog.stop()
+      delayedRefresh.restart()
+      return
+    }
+    _loginSettled = true
+    loginProcess.write(JSON.stringify({ cancel: true }) + "\n")
+    loginCancelWatchdog.restart()
   }
 
   function handleLoginLine(line) {
+    if (_loginSettled) return
     var parsed = null
     try { parsed = JSON.parse(String(line || "")) } catch (error) { parsed = null }
     if (!parsed) return
@@ -255,6 +264,7 @@ Item {
   function finishLogin(parsed) {
     if (_loginSettled) return
     _loginSettled = true
+    loginCancelWatchdog.stop()
     loginActive = false
     loginKind = ""
     loginPrompt = ""
@@ -267,7 +277,10 @@ Item {
       if (parsed.warning) showActionError(parsed.warning)
       _desired = 1
       connecting = true
+      settleTimer.ticks = 0
+      settleTimer.restart()
     } else {
+      settleTimer.stop()
       _desired = -1
       connecting = false
       showActionError((parsed && parsed.message) || "Login failed")
@@ -289,7 +302,12 @@ Item {
   }
 
   function toggle() {
-    if (!installed || busy) return
+    if (!installed) return
+    if (loginActive || connecting || loginProcess.running) {
+      cancelLogin()
+      return
+    }
+    if (busy) return
     if (active) {
       disconnectVpn()
       return
@@ -400,6 +418,15 @@ Item {
     adding = false
   }
 
+  function cancelManage() {
+    _pendingManage = null
+    if (manageProcess.running && _manageKind !== "manage") {
+      manageProcess.running = false
+      managing = false
+      delayedRefresh.restart()
+    }
+  }
+
   Timer {
     id: refreshTimer
     interval: root.refreshIntervalSec * 1000
@@ -455,6 +482,7 @@ Item {
       if (exitCode === 0) root.applyStatus(stdout)
       else {
         root.statusReady = true
+        root.statusOk = false
         if (!root.lastErrorSticky) root.lastError = Model.plainText(stdout || "Status error", 200)
       }
     }
@@ -576,8 +604,10 @@ Item {
     stdinEnabled: true
     stdout: SplitParser { onRead: function(line) { root.handleLoginLine(line) } }
     onExited: function(exitCode) {
+      loginCancelWatchdog.stop()
       if (root._loginSettled) {
         root._loginSettled = false
+        delayedRefresh.restart()
         return
       }
       if (root.loginActive || root.connecting) {
@@ -589,6 +619,16 @@ Item {
   signal addFinished(bool ok)
   signal manageFinished(bool ok, string kind)
   signal certificateChosen(string path)
+
+  Timer {
+    id: loginCancelWatchdog
+    interval: 3000
+    repeat: false
+    onTriggered: {
+      if (loginProcess.running) loginProcess.running = false
+      delayedRefresh.restart()
+    }
+  }
 
   Timer {
     id: addWatchdog

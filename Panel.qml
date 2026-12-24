@@ -109,6 +109,7 @@ Panel {
   readonly property string toggleHint: active ? strings.t("toggle.disconnect") : strings.t("toggle.connect")
   readonly property string heroMeta: {
     if (!preview && !nx.statusReady) return strings.t("meta.checking")
+    if (!preview && !nx.statusOk) return strings.t("error.status")
     if (!installed) return strings.t("meta.missing")
     if (!service) return strings.t("meta.stopped")
     if (nx.connecting && !preview) return strings.t("meta.connecting")
@@ -117,6 +118,7 @@ Panel {
   }
   readonly property string tooltipText: {
     if (!preview && !nx.statusReady) return strings.t("title")
+    if (!preview && !nx.statusOk) return strings.t("error.status")
     if (!installed) return strings.t("tooltip.missing")
     return Model.tooltip({
       installed: installed,
@@ -406,6 +408,7 @@ Panel {
 
   function dismissForm() {
     if (nx.adding) nx.cancelAdd()
+    if (nx.managing) nx.cancelManage()
     nx.clearActionError()
     closeForm()
   }
@@ -468,7 +471,8 @@ Panel {
     if (nx.loginKind === "passcode") return strings.t("login.passcode")
     if (nx.loginKind === "pin") return strings.t("login.pin")
     if (nx.loginKind === "username") return strings.t("login.username")
-    if (nx.loginKind === "domain" || nx.loginKind === "domainChoice") return strings.t("login.domain")
+    if (nx.loginKind === "domainChoice") return strings.t("login.domainChoice")
+    if (nx.loginKind === "domain") return strings.t("login.domain")
     if (nx.loginKind === "cert") return strings.t("login.cert")
     if (nx.loginKind === "choice") return strings.t("login.choice")
     if (nx.loginPrompt !== "") return nx.loginPrompt
@@ -524,7 +528,12 @@ Panel {
   }
 
   function toggleVpn() {
-    if (!installed || busy) return
+    if (!installed) return
+    if (nx.loginActive || nx.connecting) {
+      nx.cancelLogin()
+      return
+    }
+    if (busy) return
     if (active) {
       nx.disconnectVpn()
       return
@@ -592,7 +601,8 @@ Panel {
   } else {
     nx.panelOpen = false
     if (nx.adding) nx.cancelAdd()
-    if (nx.loginActive) nx.cancelLogin()
+    if (nx.managing) nx.cancelManage()
+    if (nx.loginActive || nx.connecting) nx.cancelLogin()
     formOpen = false
     formPassword = ""
     page = "main"
@@ -653,6 +663,8 @@ Panel {
           if (root.loadedPanel && root.loadedPanel.loginField)
             root.loadedPanel.loginField.forceActiveFocus()
         })
+      } else {
+        root.loginAnswer = ""
       }
     }
     function onLoginChoicesChanged() {
@@ -781,7 +793,7 @@ Panel {
         if (root.loginActive && nx.loginChoices.length > 0) root.answerLoginChoiceKey(text)
       }
       onCloseRequested: {
-        if (root.loginActive) nx.cancelLogin()
+        if (root.loginActive || nx.connecting) nx.cancelLogin()
         else if (root.formOpen) root.dismissForm()
         else if (root.page !== "main") root.closePage()
         else root.close()
@@ -923,12 +935,12 @@ Panel {
           }
 
           PanelSeparator {
-            visible: root.page === "main" && !root.loginActive && (root.installed || (!root.preview && nx.statusReady))
+            visible: root.page === "main" && !root.loginActive && (root.installed || (!root.preview && nx.statusReady && nx.statusOk))
             foreground: root.foreground
           }
 
           Column {
-            visible: !root.installed && !root.preview && nx.statusReady && root.page === "main" && !root.loginActive
+            visible: !root.installed && !root.preview && nx.statusReady && nx.statusOk && root.page === "main" && !root.loginActive
             width: parent.width
             spacing: Style.space(8)
 

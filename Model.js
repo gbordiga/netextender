@@ -83,6 +83,7 @@ function errorKey(message) {
     "Status error": "error.status",
     "Command failed": "error.command",
     "The server certificate is not trusted": "error.trust",
+    "The server certificate is not verified": "warning.unverifiedCert",
     "Invalid server address": "error.server",
     "That connection name already exists": "error.exists",
     "The server asked for a domain and the save timed out": "error.domainTimeout",
