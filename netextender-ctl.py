@@ -53,6 +53,7 @@ SERVICE_LOG = Path("/var/log/SonicWall/NetExtender/neservice.log")
 SETTING_FILE = Path("/etc/SonicWall/NetExtender/Config/setting.json")
 USER_LOG_DIR = Path.home() / ".SonicWall" / "NetExtender" / "log"
 LOG_EXPORT_ROOT = None
+LOGIN_STATE_DIR = None
 LOGIN_TIMEOUT = 300
 SAFE_CERT_ID = re.compile(r"^[0-9]{1,4}$")
 SAFE_ANSWER = re.compile(r"^[^\x00-\x08\x0b\x0c\x0e-\x1f]{0,128}$")
@@ -749,11 +750,13 @@ def snapshot():
 
 
 def disconnect():
-    released = release_pending_login()
-    if not session_connected():
-        if released:
+    if pending_login():
+        if not release_pending_login():
+            return {"ok": False, "message": "Another NetExtender login is already in progress"}
+        if not session_connected():
             return {"ok": True, "message": "Disconnected"}
-        return {"ok": False, "message": "Disconnect failed"}
+    if not session_connected():
+        return {"ok": True, "message": "Disconnected"}
     code, output, error = run_nxcli(["disconnect"], DISCONNECT_TIMEOUT)
     text = clip(output or error, 200)
     ok = code == 0 and "fail" not in output.lower()
@@ -1682,9 +1685,129 @@ def quit_nxcli(pid, fd, text=""):
     kill_and_reap(pid)
 
 
+def login_state_dir():
+    if LOGIN_STATE_DIR is not None:
+        return Path(LOGIN_STATE_DIR)
+    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
+    state_base = Path(xdg_state) if xdg_state and Path(xdg_state).is_absolute() else (Path.home() / ".local" / "state")
+    return state_base / "io.github.gbordiga.nx-vpn-panel" / "run"
+
+
+def pid_alive(pid):
+    try:
+        num = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if num <= 0:
+        return False
+    try:
+        os.kill(num, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def read_owned_login():
+    directory = login_state_dir()
+    if not directory.is_absolute() or directory.is_symlink() or not directory.exists():
+        return None
+    if not ensure_private_dir(directory):
+        return None
+    marker = directory / "login.json"
+    try:
+        fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            return None
+        raw = os.read(fd, 4096)
+    except OSError:
+        return None
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    try:
+        data = json.loads(raw.decode("utf-8", "replace"))
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    return data
+
+
+def record_owned_login(child_pid):
+    directory = login_state_dir()
+    if not ensure_private_dir(directory):
+        return False
+    marker = directory / "login.json"
+    payload = json.dumps(
+        {"pid": os.getpid(), "childPid": int(child_pid), "started": int(time.time())},
+        ensure_ascii=False,
+    ).encode("utf-8")
+    try:
+        if marker.is_symlink():
+            return False
+        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        return False
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            return False
+        os.fchmod(fd, 0o600)
+        os.write(fd, payload)
+        return True
+    except OSError:
+        return False
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def clear_owned_login(expected_pid=None):
+    data = read_owned_login()
+    if data is None:
+        return
+    if expected_pid is not None and data.get("pid") != expected_pid:
+        return
+    marker = login_state_dir() / "login.json"
+    try:
+        if not marker.is_symlink():
+            marker.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def owned_login_is_stale():
+    data = read_owned_login()
+    if not data:
+        return False
+    helper_pid = data.get("pid")
+    child_pid = data.get("childPid")
+    if pid_alive(helper_pid) or pid_alive(child_pid):
+        return False
+    return True
+
+
 def release_pending_login():
     if not pending_login():
+        if owned_login_is_stale():
+            clear_owned_login()
         return True
+    # Only cancel a pending login if we can confirm this widget started it and
+    # its processes are no longer alive; never interrupt another client's login.
+    if not owned_login_is_stale():
+        return False
     binary = NXCLI if os.path.isfile(NXCLI) else shutil.which("nxcli")
     if not binary:
         return False
@@ -1732,7 +1855,10 @@ def release_pending_login():
             os.close(fd)
         except OSError:
             pass
-    return not pending_login()
+    cleared = not pending_login()
+    if cleared:
+        clear_owned_login()
+    return cleared
 
 
 def passcode_menu_choice(prompt):
@@ -1857,7 +1983,7 @@ def connect_session(name):
         emit({"event": "done", "ok": False, "message": "Disconnect NetExtender before starting another connection"})
         return 2
     if not release_pending_login():
-        emit({"event": "done", "ok": False, "message": "NetExtender is still waiting for the verification code"})
+        emit({"event": "done", "ok": False, "message": "Another NetExtender login is already in progress"})
         return 2
     binary = NXCLI if os.path.isfile(NXCLI) else shutil.which("nxcli")
     if not binary:
@@ -1872,6 +1998,7 @@ def connect_session(name):
             os.execve(binary, [binary, "connect", name], env)
         except OSError:
             os._exit(127)
+    record_owned_login(pid)
     hide_pty_echo(fd)
     output = bytearray()
 
@@ -1982,6 +2109,7 @@ def connect_session(name):
             os.close(fd)
         except OSError:
             pass
+        clear_owned_login(os.getpid())
     text = strip_term(bytes(output[-MAX_OUTPUT:]).decode("utf-8", "replace"))
     ok = (connected_banner(text) or session_connected()) and not login_failed(text)
     message = "Connected" if ok else clip(text.strip().splitlines()[-1] if text.strip() else "Login failed", 200)

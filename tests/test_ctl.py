@@ -1384,6 +1384,72 @@ class ReviewFixTest(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["message"], "Connection added")
 
+    def test_release_pending_login_refuses_foreign_or_live_login(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state" / "io.github.gbordiga.nx-vpn-panel" / "run"
+            old_dir = ctl.LOGIN_STATE_DIR
+            old_pending = ctl.pending_login
+            old_nxcli = ctl.NXCLI
+            called = []
+            binary = Path(tmp) / "nxcli"
+            binary.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n", encoding="utf-8")
+            binary.chmod(0o755)
+            ctl.LOGIN_STATE_DIR = state_dir
+            ctl.pending_login = lambda: True
+            ctl.NXCLI = str(binary)
+            try:
+                # No marker -> owned by another client: must not cancel.
+                self.assertFalse(ctl.release_pending_login())
+                # Live marker -> owned by this widget and still alive: must not cancel.
+                self.assertTrue(ctl.record_owned_login(__import__("os").getpid()))
+                self.assertFalse(ctl.release_pending_login())
+            finally:
+                ctl.LOGIN_STATE_DIR = old_dir
+                ctl.pending_login = old_pending
+                ctl.NXCLI = old_nxcli
+            self.assertEqual(called, [])
+
+    def test_release_pending_login_clears_confirmed_stale_owned_login(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state" / "io.github.gbordiga.nx-vpn-panel" / "run"
+            marker = state_dir / "login.json"
+            canceled = Path(tmp) / "canceled"
+            binary = Path(tmp) / "nxcli"
+            binary.write_text(
+                "#!/usr/bin/env python3\n"
+                "import signal, sys, time\n"
+                f"flag = {str(canceled)!r}\n"
+                "def on_int(_s, _f):\n"
+                "    with open(flag, 'w', encoding='utf-8') as fh:\n"
+                "        fh.write('yes')\n"
+                "    sys.exit(0)\n"
+                "signal.signal(signal.SIGINT, on_int)\n"
+                "sys.stdout.write('Input password of ada@CORP: ')\n"
+                "sys.stdout.flush()\n"
+                "time.sleep(5)\n",
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+            old_dir = ctl.LOGIN_STATE_DIR
+            old_pending = ctl.pending_login
+            old_nxcli = ctl.NXCLI
+            old_alive = ctl.pid_alive
+            ctl.LOGIN_STATE_DIR = state_dir
+            ctl.NXCLI = str(binary)
+            ctl.pid_alive = lambda _pid: False
+            ctl.pending_login = lambda: not canceled.is_file()
+            try:
+                self.assertTrue(ctl.record_owned_login(999999))
+                self.assertTrue(marker.is_file())
+                self.assertTrue(ctl.release_pending_login())
+                self.assertTrue(canceled.is_file())
+                self.assertFalse(marker.exists())
+            finally:
+                ctl.LOGIN_STATE_DIR = old_dir
+                ctl.pending_login = old_pending
+                ctl.NXCLI = old_nxcli
+                ctl.pid_alive = old_alive
+
 
 if __name__ == "__main__":
     unittest.main()

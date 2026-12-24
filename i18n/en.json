@@ -125,6 +125,7 @@
   "error.keyring": "The password could not be saved in the keyring.",
   "error.forgetPassword": "The saved password could not be forgotten.",
   "error.pendingOtp": "NetExtender is still waiting for the verification code.",
+  "error.loginInProgress": "Another NetExtender login is already in progress.",
   "error.loginTimeout": "Sign-in timed out.",
   "error.loginCanceled": "Sign-in canceled.",
   "error.loginAnswer": "That sign-in answer contains unsupported characters.",

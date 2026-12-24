@@ -125,6 +125,7 @@
   "error.keyring": "Non è stato possibile salvare la password nel portachiavi.",
   "error.forgetPassword": "Non è stato possibile dimenticare la password salvata.",
   "error.pendingOtp": "NetExtender sta ancora aspettando il codice di verifica.",
+  "error.loginInProgress": "Un altro accesso NetExtender è già in corso.",
   "error.loginTimeout": "L'accesso è scaduto.",
   "error.loginCanceled": "Accesso annullato.",
   "error.loginAnswer": "La risposta di accesso contiene caratteri non supportati.",
