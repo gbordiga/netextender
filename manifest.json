@@ -9,7 +9,7 @@
   "kinds": ["bar-widget"],
   "entryPoints": { "barWidget": "Panel.qml" },
   "barWidget": {
-    "displayName": "nx-vpn-panel",
+    "displayName": "NetExtender",
     "description": "Unofficial SonicWall NetExtender VPN state, connect a saved profile, and disconnect.",
     "category": "Network",
     "allowMultiple": false,
