@@ -2,7 +2,7 @@
   "tooltip.connected": "NetExtender connected",
   "tooltip.disconnected": "NetExtender disconnected",
   "tooltip.missing": "NetExtender is not installed",
-  "title": "NetExtender",
+  "title": "nx-vpn-panel",
   "meta.connected": "Connected",
   "meta.connectedTo": "Connected to %1",
   "meta.disconnected": "Disconnected",

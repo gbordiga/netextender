@@ -1,6 +1,6 @@
-# NetExtender
+# nx-vpn-panel
 
-Bar widget for SonicWall NetExtender, modeled on the Tailscale panel.
+Unofficial bar widget for SonicWall NetExtender (`nxcli`), modeled on the Tailscale panel. Not affiliated with or endorsed by SonicWall.
 
 ## Install
 
@@ -10,11 +10,11 @@ Install directly from the repository:
 omarchy plugin add https://github.com/gbordiga/netextender --enable
 ```
 
-Or copy this folder to `~/.config/omarchy/plugins/gbordiga.netextender/`, then:
+Or copy this folder to `~/.config/omarchy/plugins/io.github.gbordiga.nx-vpn-panel/`, then:
 
 ```sh
-omarchy plugin enable gbordiga.netextender
-omarchy bar put gbordiga.netextender --section right
+omarchy plugin enable io.github.gbordiga.nx-vpn-panel
+omarchy bar put io.github.gbordiga.nx-vpn-panel --section right
 ```
 
 ## Dependencies
@@ -47,11 +47,11 @@ The widget checks NetExtender status on the interval in `refreshIntervalSec` (de
 ## Configure
 
 ```sh
-omarchy bar move gbordiga.netextender --section right
+omarchy bar move io.github.gbordiga.nx-vpn-panel --section right
 ```
 
 ## Remove
 
 ```sh
-omarchy plugin remove gbordiga.netextender
+omarchy plugin remove io.github.gbordiga.nx-vpn-panel
 ```

@@ -24,7 +24,7 @@ from pathlib import Path
 NXCLI = "/opt/netextender/nxcli"
 TESTED_CLI_VERSION = "10.3.6"
 CLI_VERSION = re.compile(r"Version\s+(\d+\.\d+\.\d+)(?:\((\d+)\))?")
-CLI_VERSION_CACHE = Path.home() / ".cache" / "gbordiga.netextender" / "cli-version"
+CLI_VERSION_CACHE = Path.home() / ".cache" / "io.github.gbordiga.nx-vpn-panel" / "cli-version"
 SECRET_TOOL = "/usr/bin/secret-tool"
 KEYRING_SERVICE = "gbordiga.netextender"
 KEYRING_TIMEOUT = 5

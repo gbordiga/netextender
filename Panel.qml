@@ -7,8 +7,8 @@ import "Model.js" as Model
 
 Panel {
   id: root
-  moduleName: "gbordiga.netextender"
-  ipcTarget: "gbordiga.netextender"
+  moduleName: "io.github.gbordiga.nx-vpn-panel"
+  ipcTarget: "io.github.gbordiga.nx-vpn-panel"
   manageIpc: false
 
   readonly property Item panelFlick: panel.loadedContent ? panel.loadedContent.panelFlick : null
