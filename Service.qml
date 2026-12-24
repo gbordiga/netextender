@@ -95,7 +95,7 @@ Item {
   }
 
   function refreshManage() {
-    if (manageProcess.running || loginProcess.running) return
+    if (!installed || manageProcess.running || loginProcess.running) return
     startManage("manage", ["manage"], null)
   }
 
@@ -297,6 +297,10 @@ Item {
   }
 
   function runManage(kind, args, payload) {
+    if (!installed) {
+      showActionError("NetExtender is not installed")
+      return
+    }
     if (loginProcess.running) return
     if (manageProcess.running) {
       if (_manageKind === "manage") {
@@ -367,7 +371,7 @@ Item {
   }
 
   function pickCertificate(title) {
-    if (pickerProcess.running || loginProcess.running) return
+    if (!installed || pickerProcess.running || loginProcess.running) return
     if (manageProcess.running && _manageKind !== "manage") return
     pickerProcess.command = ["omarchy-file-select", "--title", String(title || "NetExtender certificate"), "--extensions", "p12 pfx"]
     pickerProcess.running = true

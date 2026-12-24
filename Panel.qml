@@ -109,6 +109,7 @@ Panel {
   readonly property bool headerHasCursor: cursorActive && focusSection === "header" && installed
   readonly property string toggleHint: active ? strings.t("toggle.disconnect") : strings.t("toggle.connect")
   readonly property string heroMeta: {
+    if (!preview && !nx.statusReady) return strings.t("meta.checking")
     if (!installed) return strings.t("meta.missing")
     if (!service) return strings.t("meta.stopped")
     if (nx.connecting && !preview) return strings.t("meta.connecting")
@@ -116,6 +117,7 @@ Panel {
     return active ? strings.t("meta.connected") : strings.t("meta.disconnected")
   }
   readonly property string tooltipText: {
+    if (!preview && !nx.statusReady) return strings.t("title")
     if (!installed) return strings.t("tooltip.missing")
     return Model.tooltip({
       installed: installed,
@@ -126,6 +128,7 @@ Panel {
   }
 
   function cursorOrder() {
+    if (!installed) return []
     var order = ["header"]
     order.push("add")
     if (profiles.length > 0) {
@@ -155,7 +158,7 @@ Panel {
   }
 
   function moveCursor(dx, dy) {
-    if (formOpen) return
+    if (!installed || formOpen) return
     cursorActive = true
     ensureCursor()
     if (page === "manage") {
@@ -245,6 +248,7 @@ Panel {
   }
 
   function activateCursor() {
+    if (!installed) return
     if (formOpen) {
       submitForm()
       return
@@ -265,6 +269,10 @@ Panel {
   }
 
   function openForm() {
+    if (!installed) {
+      nx.showActionError("NetExtender is not installed")
+      return
+    }
     if (changesLocked) {
       nx.showActionError("Disconnect NetExtender before adding a connection")
       return
@@ -318,7 +326,7 @@ Panel {
   }
 
   function openManageMenu() {
-    if (formOpen || loginActive) return
+    if (!installed || formOpen || loginActive) return
     page = "manage"
     formOpen = false
     deleteArmed = false
@@ -587,7 +595,7 @@ Panel {
     if (!nx.connecting && !nx.loginActive) nx.clearActionError()
     nx.panelOpen = true
     nx.refresh()
-    nx.refreshManage()
+    if (root.installed) nx.refreshManage()
     Qt.callLater(function() { if (loadedPanel) loadedPanel.forceActiveFocus() })
   } else {
     nx.panelOpen = false
@@ -613,6 +621,14 @@ Panel {
 
   Connections {
     target: nx
+    function onInstalledChanged() {
+      if (!nx.installed && !root.preview) {
+        root.formOpen = false
+        root.page = "main"
+        root.detailsOpen = false
+        root.cursorActive = false
+      }
+    }
     function onProfilesChanged() { root.ensureCursor() }
     function onAddFinished(ok) {
       if (ok) {
@@ -682,7 +698,15 @@ Panel {
     }
     function disconnectVpn(): string { nx.disconnectVpn(); return "ok" }
     function status(): string { return nx.statusText }
-    function addForm(): string { root.open(); root.openForm(); return "ok" }
+    function addForm(): string {
+      root.open()
+      if (!root.installed) {
+        nx.showActionError("NetExtender is not installed")
+        return "not_installed"
+      }
+      root.openForm()
+      return "ok"
+    }
   }
 
   BarIconButton {
@@ -843,12 +867,13 @@ Panel {
 
                   Button {
                     id: settingsButton
+                    visible: root.installed
                     anchors.verticalCenter: parent.verticalCenter
                     iconText: "󰒓"
                     tooltipText: strings.t("action.settings")
                     foreground: root.foreground
                     fontFamily: root.fontFamily
-                    enabled: !root.formOpen && !root.loginActive
+                    enabled: root.installed && !root.formOpen && !root.loginActive
                     opacity: enabled ? 1 : 0.45
                     hasCursor: header.settingsRing
                     onHovered: function(on) { if (on) header.focusSettings() }
@@ -909,12 +934,49 @@ Panel {
           }
 
           PanelSeparator {
-            visible: root.page === "main" && !root.loginActive
+            visible: root.page === "main" && !root.loginActive && (root.installed || (!root.preview && nx.statusReady))
             foreground: root.foreground
           }
 
           Column {
-            visible: root.page === "main" && !root.loginActive && !root.formOpen
+            visible: !root.installed && !root.preview && nx.statusReady && root.page === "main" && !root.loginActive
+            width: parent.width
+            spacing: Style.space(8)
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: strings.t("missing.title")
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: root.styleFont.body
+              horizontalAlignment: Text.AlignHCenter
+              wrapMode: Text.WordWrap
+            }
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: strings.t("missing.help")
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: root.styleFont.caption
+              horizontalAlignment: Text.AlignHCenter
+              wrapMode: Text.WordWrap
+            }
+
+            Button {
+              anchors.horizontalCenter: parent.horizontalCenter
+              text: strings.t("hint.refresh")
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              enabled: !nx.refreshing
+              onClicked: nx.refresh()
+            }
+          }
+
+          Column {
+            visible: root.installed && root.page === "main" && !root.loginActive && !root.formOpen
             width: parent.width
             spacing: Style.space(10)
 

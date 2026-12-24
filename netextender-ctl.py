@@ -671,31 +671,33 @@ def cli_version():
 
 
 def snapshot():
-    installed = os.path.isfile(NXCLI) or shutil.which("nxcli") is not None
-    service = service_active()
+    installed = nxcli_binary() is not None
+    service = False
     connected = False
     info = parse_text_status("")
     error = ""
     raw = ""
-    if installed and service:
-        code, raw, run_error = run_nxcli(["status", "--format"], STATUS_TIMEOUT)
-        if run_error and not raw:
-            error = run_error
-        elif "failed to set terminal" in raw.lower():
-            error = "nxcli needs a terminal"
-        elif "connect to nx service failed" in raw.lower():
-            error = "NetExtender service is not reachable"
-            service = False
+    if installed:
+        service = service_active()
+        if service:
+            code, raw, run_error = run_nxcli(["status", "--format"], STATUS_TIMEOUT)
+            if run_error and not raw:
+                error = run_error
+            elif "failed to set terminal" in raw.lower():
+                error = "nxcli needs a terminal"
+            elif "connect to nx service failed" in raw.lower():
+                error = "NetExtender service is not reachable"
+                service = False
+            else:
+                info = parse_status_output(raw)
+                connected = bool(info.get("connected"))
+                if code not in (0, 124) and not raw.strip():
+                    error = clip(raw or f"nxcli exited {code}")
         else:
-            info = parse_status_output(raw)
-            connected = bool(info.get("connected"))
-            if code not in (0, 124) and not raw.strip():
-                error = clip(raw or f"nxcli exited {code}")
-    elif installed and not service:
-        error = "NetExtender service is stopped"
-    if tunnel_up():
-        connected = True
-        info["connected"] = True
+            error = "NetExtender service is stopped"
+        if tunnel_up():
+            connected = True
+            info["connected"] = True
     profiles = load_profiles() if installed else []
     for profile in profiles:
         profile["passwordSaved"] = password_saved(
@@ -1146,6 +1148,8 @@ def load_settings():
 
 def manage_snapshot():
     settings = load_settings()
+    if nxcli_binary() is None:
+        return {"ok": True, "settings": settings, "certs": [], "log": []}
     certs = list_certs().get("certs") or []
     return {"ok": True, "settings": settings, "certs": certs, "log": recent_log()}
 

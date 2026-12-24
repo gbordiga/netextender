@@ -1048,6 +1048,63 @@ class ReviewFixTest(unittest.TestCase):
         self.assertNotIn("cert-secret", result["message"])
         self.assertIn("<redacted>", result["message"])
 
+    def test_snapshot_when_nxcli_missing_skips_service_and_tunnel_probes(self):
+        old_binary = ctl.nxcli_binary
+        old_service = ctl.service_active
+        old_tunnel = ctl.tunnel_up
+        old_run = ctl.run_nxcli
+        old_profiles = ctl.load_profiles
+        old_version = ctl.cli_version
+        calls = []
+        ctl.nxcli_binary = lambda: None
+        ctl.service_active = lambda: calls.append("service") or True
+        ctl.tunnel_up = lambda: calls.append("tunnel") or True
+        ctl.run_nxcli = lambda *args, **kwargs: calls.append("run") or (0, "", "")
+        ctl.load_profiles = lambda: calls.append("profiles") or []
+        ctl.cli_version = lambda: calls.append("version") or "10.3.6"
+        try:
+            snap = ctl.snapshot()
+            managed = ctl.manage_snapshot()
+        finally:
+            ctl.nxcli_binary = old_binary
+            ctl.service_active = old_service
+            ctl.tunnel_up = old_tunnel
+            ctl.run_nxcli = old_run
+            ctl.load_profiles = old_profiles
+            ctl.cli_version = old_version
+        self.assertEqual(calls, [])
+        self.assertTrue(snap["ok"])
+        self.assertFalse(snap["installed"])
+        self.assertFalse(snap["service"])
+        self.assertFalse(snap["connected"])
+        self.assertEqual(snap["profiles"], [])
+        self.assertEqual(snap["cliVersion"], "")
+        self.assertFalse(snap["cliVersionMismatch"])
+        self.assertEqual(snap["error"], "")
+        self.assertTrue(managed["ok"])
+        self.assertEqual(managed["certs"], [])
+        self.assertEqual(managed["log"], [])
+
+    def test_missing_cli_ux_guards_panel_and_service(self):
+        panel = (ROOT / "Panel.qml").read_text(encoding="utf-8")
+        service = (ROOT / "Service.qml").read_text(encoding="utf-8")
+        english = json.loads((ROOT / "i18n" / "en.json").read_text(encoding="utf-8"))
+        italian = json.loads((ROOT / "i18n" / "it.json").read_text(encoding="utf-8"))
+        self.assertIn('strings.t("meta.checking")', panel)
+        self.assertIn('strings.t("missing.title")', panel)
+        self.assertIn('strings.t("missing.help")', panel)
+        self.assertIn("visible: root.installed && root.page === \"main\" && !root.loginActive && !root.formOpen", panel)
+        self.assertIn("visible: !root.installed && !root.preview && nx.statusReady && root.page === \"main\" && !root.loginActive", panel)
+        self.assertIn("if (!installed) return []", panel)
+        self.assertIn("if (!installed || formOpen) return", panel)
+        self.assertIn("if (!installed || formOpen || loginActive) return", panel)
+        self.assertIn("if (!installed || manageProcess.running || loginProcess.running) return", service)
+        self.assertIn("if (!installed || pickerProcess.running || loginProcess.running) return", service)
+        for key in ("meta.checking", "missing.title", "missing.help"):
+            self.assertIn(key, english)
+            self.assertIn(key, italian)
+        self.assertEqual(set(english), set(italian))
+
 
 if __name__ == "__main__":
     unittest.main()
