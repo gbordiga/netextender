@@ -437,8 +437,8 @@ class LoginPromptTest(unittest.TestCase):
                 "def session_connected():\n    return bool(snapshot().get(\"connected\"))",
                 "def session_connected():\n    return False",
             ).replace(
-                "def release_pending_login():\n    if not pending_login():",
-                "def release_pending_login():\n    return True\n    if not pending_login():",
+                "def pending_login():\n    _, raw, _ = run_nxcli([\"status\"], STATUS_TIMEOUT)",
+                "def pending_login():\n    return False\n    _, raw, _ = run_nxcli([\"status\"], STATUS_TIMEOUT)",
             )
             fake_helper = Path(tmp) / "helper.py"
             fake_helper.write_text(source, encoding="utf-8")
@@ -663,6 +663,7 @@ class QmlSinkTest(unittest.TestCase):
             "Proxy disabled",
             "Proxy saved",
             "Disconnected",
+            "No pending login",
             "Connecting",
             "Done",
             "Complete sign-in in the browser",
@@ -895,11 +896,11 @@ class ReviewFixTest(unittest.TestCase):
             }]}), encoding="utf-8")
             old_profile = ctl.PROFILE_FILE
             old_connected = ctl.session_connected
-            old_release = ctl.release_pending_login
+            old_pending = ctl.pending_login
             old_edit = ctl.run_nxcli_add
             ctl.PROFILE_FILE = profile
             ctl.session_connected = lambda: False
-            ctl.release_pending_login = lambda: True
+            ctl.pending_login = lambda: False
             ctl.run_nxcli_add = lambda *args, **kwargs: {"ok": False, "message": "Update connection 'office' failed"}
             try:
                 result = ctl.edit_connection({
@@ -914,7 +915,7 @@ class ReviewFixTest(unittest.TestCase):
             finally:
                 ctl.PROFILE_FILE = old_profile
                 ctl.session_connected = old_connected
-                ctl.release_pending_login = old_release
+                ctl.pending_login = old_pending
                 ctl.run_nxcli_add = old_edit
         self.assertFalse(result["ok"])
         self.assertIn("failed", result["message"].lower())
@@ -1143,11 +1144,11 @@ class ReviewFixTest(unittest.TestCase):
             }]}), encoding="utf-8")
             old_profile = ctl.PROFILE_FILE
             old_connected = ctl.session_connected
-            old_release = ctl.release_pending_login
+            old_pending = ctl.pending_login
             old_edit = ctl.run_nxcli_add
             ctl.PROFILE_FILE = profile
             ctl.session_connected = lambda: False
-            ctl.release_pending_login = lambda: True
+            ctl.pending_login = lambda: False
             ctl.run_nxcli_add = lambda *args, **kwargs: {
                 "ok": False,
                 "message": "The server certificate is not trusted",
@@ -1164,7 +1165,7 @@ class ReviewFixTest(unittest.TestCase):
             finally:
                 ctl.PROFILE_FILE = old_profile
                 ctl.session_connected = old_connected
-                ctl.release_pending_login = old_release
+                ctl.pending_login = old_pending
                 ctl.run_nxcli_add = old_edit
         self.assertFalse(result["ok"])
         self.assertEqual(result["message"], "The server certificate is not trusted")
@@ -1384,35 +1385,65 @@ class ReviewFixTest(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["message"], "Connection added")
 
-    def test_release_pending_login_refuses_foreign_or_live_login(self):
+    def test_actions_never_auto_cancel_pending_login(self):
         with tempfile.TemporaryDirectory() as tmp:
-            state_dir = Path(tmp) / "state" / "io.github.gbordiga.nx-vpn-panel" / "run"
-            old_dir = ctl.LOGIN_STATE_DIR
-            old_pending = ctl.pending_login
-            old_nxcli = ctl.NXCLI
             called = []
             binary = Path(tmp) / "nxcli"
-            binary.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n", encoding="utf-8")
+            binary.write_text(
+                "#!/usr/bin/env python3\n"
+                f"with open({str(Path(tmp) / 'called')!r}, 'a', encoding='utf-8') as fh:\n"
+                "    fh.write('called\\n')\n",
+                encoding="utf-8",
+            )
             binary.chmod(0o755)
-            ctl.LOGIN_STATE_DIR = state_dir
+            old_pending = ctl.pending_login
+            old_connected = ctl.session_connected
+            old_nxcli = ctl.NXCLI
+            old_emit = ctl.emit
             ctl.pending_login = lambda: True
+            ctl.session_connected = lambda: False
             ctl.NXCLI = str(binary)
+            emitted = []
+            ctl.emit = lambda payload: emitted.append(payload)
             try:
-                # No marker -> owned by another client: must not cancel.
-                self.assertFalse(ctl.release_pending_login())
-                # Live marker -> owned by this widget and still alive: must not cancel.
-                self.assertTrue(ctl.record_owned_login(__import__("os").getpid()))
-                self.assertFalse(ctl.release_pending_login())
+                res_disconnect = ctl.disconnect()
+                res_add = ctl.add_connection({
+                    "name": "office",
+                    "server": "vpn.example.test",
+                    "username": "ada",
+                    "domain": "Example",
+                    "protocol": "TLS",
+                    "password": "",
+                })
+                res_delete = ctl.delete_profile("office")
+                res_edit = ctl.edit_connection({
+                    "name": "office",
+                    "server": "vpn.example.test",
+                    "username": "ada",
+                    "domain": "Example",
+                    "protocol": "TLS",
+                    "password": "",
+                })
+                code_connect = ctl.connect_session("office")
             finally:
-                ctl.LOGIN_STATE_DIR = old_dir
                 ctl.pending_login = old_pending
+                ctl.session_connected = old_connected
                 ctl.NXCLI = old_nxcli
+                ctl.emit = old_emit
+            for res in (res_disconnect, res_add, res_delete, res_edit):
+                self.assertFalse(res["ok"])
+                self.assertEqual(res["message"], "Another NetExtender login is already in progress")
+            self.assertEqual(code_connect, 2)
+            self.assertEqual(emitted[-1], {
+                "event": "done",
+                "ok": False,
+                "message": "Another NetExtender login is already in progress",
+            })
+            self.assertFalse((Path(tmp) / "called").exists())
             self.assertEqual(called, [])
 
-    def test_release_pending_login_clears_confirmed_stale_owned_login(self):
+    def test_cancel_pending_login_is_explicit_and_clears_when_confirmed(self):
         with tempfile.TemporaryDirectory() as tmp:
-            state_dir = Path(tmp) / "state" / "io.github.gbordiga.nx-vpn-panel" / "run"
-            marker = state_dir / "login.json"
             canceled = Path(tmp) / "canceled"
             binary = Path(tmp) / "nxcli"
             binary.write_text(
@@ -1430,25 +1461,75 @@ class ReviewFixTest(unittest.TestCase):
                 encoding="utf-8",
             )
             binary.chmod(0o755)
-            old_dir = ctl.LOGIN_STATE_DIR
             old_pending = ctl.pending_login
             old_nxcli = ctl.NXCLI
-            old_alive = ctl.pid_alive
-            ctl.LOGIN_STATE_DIR = state_dir
             ctl.NXCLI = str(binary)
-            ctl.pid_alive = lambda _pid: False
             ctl.pending_login = lambda: not canceled.is_file()
             try:
-                self.assertTrue(ctl.record_owned_login(999999))
-                self.assertTrue(marker.is_file())
-                self.assertTrue(ctl.release_pending_login())
-                self.assertTrue(canceled.is_file())
-                self.assertFalse(marker.exists())
+                result = ctl.cancel_pending_login()
             finally:
-                ctl.LOGIN_STATE_DIR = old_dir
                 ctl.pending_login = old_pending
                 ctl.NXCLI = old_nxcli
-                ctl.pid_alive = old_alive
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["message"], "Login canceled")
+            self.assertTrue(canceled.is_file())
+
+    def test_cancel_pending_login_noop_when_nothing_pending(self):
+        old_pending = ctl.pending_login
+        old_nxcli = ctl.NXCLI
+        ctl.pending_login = lambda: False
+        ctl.NXCLI = "/nonexistent/nxcli"
+        try:
+            result = ctl.cancel_pending_login()
+        finally:
+            ctl.pending_login = old_pending
+            ctl.NXCLI = old_nxcli
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["message"], "No pending login")
+
+    def test_cancel_pending_login_reports_failure_if_still_pending(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "nxcli"
+            binary.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n", encoding="utf-8")
+            binary.chmod(0o755)
+            old_pending = ctl.pending_login
+            old_nxcli = ctl.NXCLI
+            ctl.pending_login = lambda: True
+            ctl.NXCLI = str(binary)
+            try:
+                result = ctl.cancel_pending_login()
+            finally:
+                ctl.pending_login = old_pending
+                ctl.NXCLI = old_nxcli
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["message"], "Could not cancel the pending login")
+
+    def test_snapshot_reports_pending_login(self):
+        old_binary = ctl.nxcli_binary
+        old_service = ctl.service_active
+        old_run = ctl.run_nxcli
+        old_tunnel = ctl.tunnel_up
+        old_profiles = ctl.load_profiles
+        old_version = ctl.cli_version
+        ctl.nxcli_binary = lambda: "/fake/nxcli"
+        ctl.service_active = lambda: True
+        ctl.tunnel_up = lambda: False
+        ctl.load_profiles = lambda: []
+        ctl.cli_version = lambda: "10.3.6"
+        try:
+            ctl.run_nxcli = lambda args, timeout: (0, "StateLogging\n", "")
+            self.assertTrue(ctl.snapshot()["pendingLogin"])
+            ctl.run_nxcli = lambda args, timeout: (0, "NeedTOTP\n", "")
+            self.assertTrue(ctl.snapshot()["pendingLogin"])
+            ctl.run_nxcli = lambda args, timeout: (0, "Disconnected\n", "")
+            self.assertFalse(ctl.snapshot()["pendingLogin"])
+        finally:
+            ctl.nxcli_binary = old_binary
+            ctl.service_active = old_service
+            ctl.run_nxcli = old_run
+            ctl.tunnel_up = old_tunnel
+            ctl.load_profiles = old_profiles
+            ctl.cli_version = old_version
 
 
 if __name__ == "__main__":

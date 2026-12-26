@@ -63,6 +63,7 @@ function errorKey(message) {
     "Could not forget the saved password": "error.forgetPassword",
     "NetExtender is still waiting for the verification code": "error.pendingOtp",
     "Another NetExtender login is already in progress": "error.loginInProgress",
+    "Could not cancel the pending login": "error.cancelPendingLogin",
     "Login timed out": "error.loginTimeout",
     "Login canceled": "error.loginCanceled",
     "Login answer contains unsupported characters": "error.loginAnswer",

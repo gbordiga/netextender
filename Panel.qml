@@ -41,6 +41,7 @@ Panel {
   property bool formPasswordSaved: false
   property string formProtocol: "Auto"
   property bool deleteArmed: false
+  property bool cancelPendingArmed: false
   property string loginAnswer: ""
   property int loginChoiceIndex: 0
   property string certPassword: ""
@@ -84,6 +85,8 @@ Panel {
   readonly property real throughput: preview && previewActive ? 2048 : nx.throughput
   readonly property bool tunnelAll: preview ? false : nx.tunnelAll
   readonly property bool loginActive: preview ? false : nx.loginActive
+  readonly property bool pendingLogin: preview ? false : nx.pendingLogin
+  readonly property bool showCancelPending: !preview && installed && !loginActive && !active && (pendingLogin || lastError === "Another NetExtender login is already in progress" || lastError === "NetExtender is still waiting for the verification code")
   readonly property string protocol: preview && previewActive ? "WireGuard" : nx.protocol
   readonly property int connectedSeconds: preview && previewActive ? 754 : nx.connectedSeconds
   readonly property real sentBytes: preview && previewActive ? 1258291 : nx.sentBytes
@@ -592,6 +595,7 @@ Panel {
     actionFocus = "edit"
     detailsOpen = false
     deleteArmed = false
+    cancelPendingArmed = false
     if (panelFlick) panelFlick.contentY = 0
     if (!nx.connecting && !nx.loginActive) nx.clearActionError()
     nx.panelOpen = true
@@ -605,6 +609,7 @@ Panel {
     if (nx.loginActive || nx.connecting) nx.cancelLogin()
     formOpen = false
     formPassword = ""
+    cancelPendingArmed = false
     page = "main"
     detailsOpen = false
   }
@@ -654,6 +659,7 @@ Panel {
       }
     }
     function onLoginActiveChanged() {
+      root.cancelPendingArmed = false
       if (nx.loginActive && !root.opened) root.open()
       if (nx.loginActive) {
         root.page = "main"
@@ -666,6 +672,9 @@ Panel {
       } else {
         root.loginAnswer = ""
       }
+    }
+    function onPendingLoginChanged() {
+      if (!nx.pendingLogin) root.cancelPendingArmed = false
     }
     function onLoginChoicesChanged() {
       root.loginChoiceIndex = 0
@@ -1656,9 +1665,78 @@ Panel {
             }
           }
 
+          BorderSurface {
+            id: pendingLoginNotice
+            visible: root.showCancelPending
+            width: parent.width
+            radius: Style.cornerRadius
+            color: Style.normalFillFor(root.urgent)
+            borderSpec: Border.flat(root.urgent, Style.normalBorderWidth)
+            implicitHeight: pendingLoginColumn.implicitHeight + Style.space(16)
+
+            Column {
+              id: pendingLoginColumn
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              anchors.leftMargin: Style.space(10)
+              anchors.rightMargin: Style.space(10)
+              spacing: Style.space(8)
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.cancelPendingArmed ? strings.t("login.pendingConfirm") : strings.t("login.pendingNotice")
+                color: root.urgent
+                font.family: root.fontFamily
+                font.pixelSize: root.styleFont.bodySmall
+                wrapMode: Text.WordWrap
+              }
+
+              Row {
+                spacing: Style.space(8)
+
+                Button {
+                  visible: !root.cancelPendingArmed
+                  text: strings.t("login.cancelPending")
+                  bordered: true
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  enabled: !root.busy
+                  opacity: enabled ? 1 : 0.45
+                  onClicked: root.cancelPendingArmed = true
+                }
+
+                Button {
+                  visible: root.cancelPendingArmed
+                  text: strings.t("login.cancelPendingConfirm")
+                  selected: true
+                  foreground: root.urgent
+                  fontFamily: root.fontFamily
+                  enabled: !root.busy
+                  opacity: enabled ? 1 : 0.45
+                  onClicked: {
+                    root.cancelPendingArmed = false
+                    nx.cancelPendingLogin()
+                  }
+                }
+
+                Button {
+                  visible: root.cancelPendingArmed
+                  text: strings.t("form.cancel")
+                  bordered: true
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  enabled: !root.busy
+                  onClicked: root.cancelPendingArmed = false
+                }
+              }
+            }
+          }
+
           ErrorNotice {
             id: formError
-            visible: root.errorText !== ""
+            visible: root.errorText !== "" && !(root.showCancelPending && (root.lastError === "Another NetExtender login is already in progress" || root.lastError === "NetExtender is still waiting for the verification code"))
             width: parent.width
             message: root.errorText
           }

@@ -14,6 +14,7 @@ Item {
   property bool installed: false
   property bool service: false
   property bool connected: false
+  property bool pendingLogin: false
   property string cliVersion: ""
   property bool cliVersionMismatch: false
   property string connection: ""
@@ -60,6 +61,7 @@ Item {
 
   property string _statusOutput: ""
   property string _actionOutput: ""
+  property string _actionKind: ""
   property string _addOutput: ""
   property string _addPayload: ""
   property string _manageOutput: ""
@@ -137,6 +139,7 @@ Item {
     installed = parsed.installed === true
     service = parsed.service === true
     connected = parsed.connected === true
+    pendingLogin = parsed.pendingLogin === true
     cliVersion = Model.plainText(parsed.cliVersion, 32)
     cliVersionMismatch = parsed.cliVersionMismatch === true
     if (_desired !== -1 && connected === (_desired === 1)) {
@@ -294,11 +297,21 @@ Item {
     connecting = false
     _desired = 0
     clearActionError()
+    _actionKind = "disconnect"
     _actionOutput = ""
     actionProcess.command = helperCommand(["disconnect"])
     actionProcess.running = true
     settleTimer.ticks = 0
     settleTimer.restart()
+  }
+
+  function cancelPendingLogin() {
+    if (!installed || loginProcess.running || actionProcess.running) return
+    clearActionError()
+    _actionKind = "cancel-login"
+    _actionOutput = ""
+    actionProcess.command = helperCommand(["cancel-login"])
+    actionProcess.running = true
   }
 
   function toggle() {
@@ -495,12 +508,20 @@ Item {
     stdout: StdioCollector { id: actionStdout; waitForEnd: true; onStreamFinished: root._actionOutput = text }
     onExited: function(exitCode) {
       var stdout = String(actionStdout.text || root._actionOutput || "")
+      var kind = root._actionKind
+      root._actionKind = ""
       var parsed = null
       try { parsed = JSON.parse(stdout) } catch (error) { parsed = null }
       if (exitCode !== 0 || !parsed || parsed.ok !== true) {
-        root._desired = -1
-        root.connecting = false
-        root.showActionError((parsed && parsed.message) || stdout || "Disconnect failed")
+        if (kind === "disconnect") {
+          root._desired = -1
+          root.connecting = false
+        }
+        const fallback = kind === "cancel-login" ? "Could not cancel the pending login" : "Disconnect failed"
+        root.showActionError((parsed && parsed.message) || stdout || fallback)
+      } else if (kind === "cancel-login") {
+        root.pendingLogin = false
+        root.clearActionError()
       }
       delayedRefresh.restart()
     }
