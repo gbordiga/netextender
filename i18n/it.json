@@ -35,6 +35,8 @@
   "action.proxy": "Proxy",
   "action.proxyHelp": "Proxy HTTP usato per raggiungere il firewall",
   "action.back": "Indietro",
+  "action.copy": "Copia comando",
+  "action.copied": "Copiato",
   "form.title": "Nuova connessione",
   "form.editTitle": "Modifica connessione",
   "form.name": "Nome connessione",
@@ -176,6 +178,7 @@
   "error.browser": "Il nome del browser contiene caratteri non supportati.",
   "error.certUnknown": "Questo certificato non è nell'elenco.",
   "error.commandUnknown": "Questo comando NetExtender non è disponibile.",
+  "error.copy": "Non è stato possibile copiare il comando negli appunti.",
   "warning.cliVersion": "Questo plugin è stato provato con NetExtender 10.3.6. La CLI installata è la %1.",
   "warning.unverifiedCert": "Connessione salvata, ma il certificato del server non è verificato. Verifica l'identità del server prima di accedere.",
   "hint.refresh": "Aggiorna"

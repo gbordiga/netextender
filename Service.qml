@@ -70,6 +70,7 @@ Item {
   property var _pendingManage: null
   property bool _addSettled: false
   property bool _loginSettled: false
+  property string _copyPayload: ""
 
   function setting(name, fallback) {
     var value = settings ? settings[name] : undefined
@@ -440,6 +441,16 @@ Item {
     }
   }
 
+  function copyText(value) {
+    var text = String(value || "")
+    if (text === "" || copyProcess.running) return false
+    _copyPayload = text
+    copyProcess.stdinEnabled = true
+    copyProcess.command = ["wl-copy"]
+    copyProcess.running = true
+    return true
+  }
+
   Timer {
     id: refreshTimer
     interval: root.refreshIntervalSec * 1000
@@ -637,9 +648,25 @@ Item {
     }
   }
 
+  Process {
+    id: copyProcess
+    running: false
+    command: []
+    stdinEnabled: true
+    onStarted: {
+      write(root._copyPayload)
+      stdinEnabled = false
+    }
+    onExited: function(exitCode) {
+      root._copyPayload = ""
+      root.copied(exitCode === 0)
+    }
+  }
+
   signal addFinished(bool ok)
   signal manageFinished(bool ok, string kind)
   signal certificateChosen(string path)
+  signal copied(bool ok)
 
   Timer {
     id: loginCancelWatchdog

@@ -1068,6 +1068,13 @@ class ReviewFixTest(unittest.TestCase):
         self.assertIn('strings.t("meta.checking")', panel)
         self.assertIn('strings.t("missing.title")', panel)
         self.assertIn('strings.t("missing.help")', panel)
+        self.assertIn('readonly property string installCommand: "yay -S netextender"', panel)
+        self.assertIn('strings.t("action.copy")', panel)
+        self.assertIn('strings.t("action.copied")', panel)
+        self.assertIn('strings.t("error.copy")', panel)
+        self.assertIn("onClicked: nx.copyText(root.installCommand)", panel)
+        self.assertIn('copyProcess.command = ["wl-copy"]', service)
+        self.assertIn("signal copied(bool ok)", service)
         self.assertIn("visible: root.installed && root.page === \"main\" && !root.loginActive && !root.formOpen", panel)
         self.assertIn("visible: !root.installed && !root.preview && nx.statusReady && nx.statusOk && root.page === \"main\" && !root.loginActive", panel)
         self.assertIn("property bool statusOk: false", service)
@@ -1076,7 +1083,7 @@ class ReviewFixTest(unittest.TestCase):
         self.assertIn("if (!installed || formOpen || loginActive) return", panel)
         self.assertIn("if (!installed || manageProcess.running || loginProcess.running) return", service)
         self.assertIn("if (!installed || pickerProcess.running || loginProcess.running) return", service)
-        for key in ("meta.checking", "missing.title", "missing.help"):
+        for key in ("meta.checking", "missing.title", "missing.help", "action.copy", "action.copied", "error.copy"):
             self.assertIn(key, english)
             self.assertIn(key, italian)
         self.assertEqual(set(english), set(italian))

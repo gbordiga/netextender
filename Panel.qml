@@ -55,6 +55,8 @@ Panel {
   property string proxyUser: ""
   property string proxyPassword: ""
   property string proxyBypass: ""
+  property bool installCopied: false
+  readonly property string installCommand: "yay -S netextender"
   readonly property var protocolChoices: ["Auto", "WireGuard", "TLS", "DTLS"]
   readonly property var manageTargets: ["certs", "settings", "proxy", "logs"]
   readonly property bool settingsHasCursor: cursorActive && focusSection === "settings"
@@ -596,6 +598,8 @@ Panel {
     detailsOpen = false
     deleteArmed = false
     cancelPendingArmed = false
+    installCopied = false
+    copyFeedbackTimer.stop()
     if (panelFlick) panelFlick.contentY = 0
     if (!nx.connecting && !nx.loginActive) nx.clearActionError()
     nx.panelOpen = true
@@ -612,6 +616,8 @@ Panel {
     cancelPendingArmed = false
     page = "main"
     detailsOpen = false
+    installCopied = false
+    copyFeedbackTimer.stop()
   }
   onProfileIndexChanged: {
     deleteArmed = false
@@ -624,9 +630,28 @@ Panel {
     panelOpen: root.opened
   }
 
+  Timer {
+    id: copyFeedbackTimer
+    interval: 2000
+    repeat: false
+    onTriggered: root.installCopied = false
+  }
+
   Connections {
     target: nx
+    function onCopied(ok) {
+      if (ok) {
+        root.installCopied = true
+        copyFeedbackTimer.restart()
+      } else {
+        root.installCopied = false
+        copyFeedbackTimer.stop()
+        nx.showActionError(strings.t("error.copy"))
+      }
+    }
     function onInstalledChanged() {
+      root.installCopied = false
+      copyFeedbackTimer.stop()
       if (!nx.installed && !root.preview) {
         root.formOpen = false
         root.page = "main"
@@ -972,6 +997,41 @@ Panel {
               font.pixelSize: root.styleFont.caption
               horizontalAlignment: Text.AlignHCenter
               wrapMode: Text.WordWrap
+            }
+
+            BorderSurface {
+              width: parent.width
+              radius: Style.cornerRadius
+              color: Style.normalFillFor(root.foreground)
+              borderSpec: Border.flat(root.foreground, Style.normalBorderWidth)
+              implicitHeight: Math.max(installCmdText.implicitHeight, copyInstallButton.implicitHeight) + Style.space(12)
+
+              Text {
+                id: installCmdText
+                anchors.left: parent.left
+                anchors.right: copyInstallButton.left
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: Style.space(10)
+                anchors.rightMargin: Style.space(6)
+                textFormat: Text.PlainText
+                text: root.installCommand
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: root.styleFont.caption
+                elide: Text.ElideRight
+              }
+
+              PanelActionButton {
+                id: copyInstallButton
+                anchors.right: parent.right
+                anchors.rightMargin: Style.space(6)
+                anchors.verticalCenter: parent.verticalCenter
+                iconText: root.installCopied ? "󰄬" : "󰆏"
+                tooltipText: root.installCopied ? strings.t("action.copied") : strings.t("action.copy")
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                onClicked: nx.copyText(root.installCommand)
+              }
             }
 
             Button {
