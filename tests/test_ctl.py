@@ -574,7 +574,7 @@ class QmlSinkTest(unittest.TestCase):
         self.assertNotIn("id: settingsButton\n                    anchors.verticalCenter: parent.verticalCenter\n                    bordered: true", panel)
         self.assertNotIn("id: addButton\n                anchors.right: parent.right\n                anchors.verticalCenter: parent.verticalCenter\n                bordered: true", panel)
         self.assertIn('strings.t("action.advanced")', panel)
-        self.assertIn('icon: "󰘮"', panel)
+        self.assertIn('iconGlyph: "󰘮"', panel)
         self.assertIn('"action.advanced": "Advanced"', (ROOT / "i18n" / "en.json").read_text(encoding="utf-8"))
         self.assertIn('"action.advanced": "Avanzate"', (ROOT / "i18n" / "it.json").read_text(encoding="utf-8"))
         self.assertNotIn("action.tools", panel)

@@ -1388,10 +1388,10 @@ Panel {
               id: manageColumn
               width: parent.width
               spacing: Style.space(6)
-              ManageButton { width: parent.width; label: strings.t("action.certs"); icon: "󱆈"; target: "certs"; rowIndex: 0 }
-              ManageButton { width: parent.width; label: strings.t("action.advanced"); icon: "󰘮"; target: "settings"; rowIndex: 1 }
-              ManageButton { width: parent.width; label: strings.t("action.proxy"); icon: "󰒍"; target: "proxy"; rowIndex: 2 }
-              ManageButton { width: parent.width; label: strings.t("action.logs"); icon: "󰧭"; target: "logs"; rowIndex: 3 }
+              ManageButton { width: parent.width; label: strings.t("action.certs"); iconGlyph: "󱆈"; target: "certs"; rowIndex: 0 }
+              ManageButton { width: parent.width; label: strings.t("action.advanced"); iconGlyph: "󰘮"; target: "settings"; rowIndex: 1 }
+              ManageButton { width: parent.width; label: strings.t("action.proxy"); iconGlyph: "󰒍"; target: "proxy"; rowIndex: 2 }
+              ManageButton { width: parent.width; label: strings.t("action.logs"); iconGlyph: "󰧭"; target: "logs"; rowIndex: 3 }
             }
           }
 
@@ -1971,13 +1971,13 @@ Panel {
   component ManageButton: Button {
     id: manageButton
     property string label: ""
-    property string icon: ""
+    property string iconGlyph: ""
     property string target: ""
     property int rowIndex: 0
     bordered: true
     leftAlign: true
     text: manageButton.label
-    iconText: manageButton.icon
+    iconText: manageButton.iconGlyph
     foreground: root.foreground
     fontFamily: root.fontFamily
     hasCursor: root.cursorActive && root.focusSection === "manage" && root.manageIndex === manageButton.rowIndex
@@ -1991,6 +1991,7 @@ Panel {
   }
 
   component ErrorNotice: BorderSurface {
+    id: errorNotice
     property string message: ""
     width: parent ? parent.width : 0
     radius: Style.cornerRadius
@@ -2006,7 +2007,7 @@ Panel {
       anchors.leftMargin: Style.space(10)
       anchors.rightMargin: Style.space(10)
       textFormat: Text.PlainText
-      text: parent.message
+      text: errorNotice.message
       color: root.urgent
       font.family: root.fontFamily
       font.pixelSize: root.styleFont.bodySmall
