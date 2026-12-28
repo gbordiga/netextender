@@ -12,6 +12,8 @@
   "meta.stopped": "Service stopped",
   "missing.title": "SonicWall NetExtender CLI (nxcli) was not found.",
   "missing.help": "Install SonicWall NetExtender so nxcli is available at /opt/netextender/nxcli or in PATH, then refresh.",
+  "stopped.title": "The NetExtender service (NEService) is stopped.",
+  "stopped.help": "Enable and start NEService, then refresh.",
   "toggle.connect": "Connect NetExtender",
   "toggle.disconnect": "Disconnect NetExtender",
   "profiles": "Connections",

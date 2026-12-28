@@ -55,8 +55,11 @@ Panel {
   property string proxyUser: ""
   property string proxyPassword: ""
   property string proxyBypass: ""
-  property bool installCopied: false
+  property string copiedKey: ""
+  property string _pendingCopyKey: ""
   readonly property string installCommand: "yay -S netextender"
+  readonly property string startServiceCommand: "systemctl enable --now NEService.service"
+  readonly property bool showServiceStopped: !preview && nx.statusReady && nx.statusOk && installed && !service && page === "main" && !loginActive
   readonly property var protocolChoices: ["Auto", "WireGuard", "TLS", "DTLS"]
   readonly property var manageTargets: ["certs", "settings", "proxy", "logs"]
   readonly property bool settingsHasCursor: cursorActive && focusSection === "settings"
@@ -98,6 +101,7 @@ Panel {
   readonly property string errorText: {
     var key = Model.errorKey(lastError)
     if (lastError !== "") {
+      if (showServiceStopped && key === "error.stopped") return ""
       if (key !== "") return strings.t(key)
       return Model.plainText(lastError, 200)
     }
@@ -598,7 +602,8 @@ Panel {
     detailsOpen = false
     deleteArmed = false
     cancelPendingArmed = false
-    installCopied = false
+    copiedKey = ""
+    _pendingCopyKey = ""
     copyFeedbackTimer.stop()
     if (panelFlick) panelFlick.contentY = 0
     if (!nx.connecting && !nx.loginActive) nx.clearActionError()
@@ -616,7 +621,8 @@ Panel {
     cancelPendingArmed = false
     page = "main"
     detailsOpen = false
-    installCopied = false
+    copiedKey = ""
+    _pendingCopyKey = ""
     copyFeedbackTimer.stop()
   }
   onProfileIndexChanged: {
@@ -634,23 +640,26 @@ Panel {
     id: copyFeedbackTimer
     interval: 2000
     repeat: false
-    onTriggered: root.installCopied = false
+    onTriggered: root.copiedKey = ""
   }
 
   Connections {
     target: nx
     function onCopied(ok) {
       if (ok) {
-        root.installCopied = true
+        root.copiedKey = root._pendingCopyKey
+        root._pendingCopyKey = ""
         copyFeedbackTimer.restart()
       } else {
-        root.installCopied = false
+        root.copiedKey = ""
+        root._pendingCopyKey = ""
         copyFeedbackTimer.stop()
         nx.showActionError(strings.t("error.copy"))
       }
     }
     function onInstalledChanged() {
-      root.installCopied = false
+      root.copiedKey = ""
+      root._pendingCopyKey = ""
       copyFeedbackTimer.stop()
       if (!nx.installed && !root.preview) {
         root.formOpen = false
@@ -999,39 +1008,51 @@ Panel {
               wrapMode: Text.WordWrap
             }
 
-            BorderSurface {
+            CommandCopyBox {
+              command: root.installCommand
+              copyKey: "install"
+            }
+
+            Button {
+              anchors.horizontalCenter: parent.horizontalCenter
+              text: strings.t("hint.refresh")
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              enabled: !nx.refreshing
+              onClicked: nx.refresh()
+            }
+          }
+
+          Column {
+            visible: root.showServiceStopped
+            width: parent.width
+            spacing: Style.space(8)
+
+            Text {
               width: parent.width
-              radius: Style.cornerRadius
-              color: Style.normalFillFor(root.foreground)
-              borderSpec: Border.flat(root.foreground, Style.normalBorderWidth)
-              implicitHeight: Math.max(installCmdText.implicitHeight, copyInstallButton.implicitHeight) + Style.space(12)
+              textFormat: Text.PlainText
+              text: strings.t("stopped.title")
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: root.styleFont.body
+              horizontalAlignment: Text.AlignHCenter
+              wrapMode: Text.WordWrap
+            }
 
-              Text {
-                id: installCmdText
-                anchors.left: parent.left
-                anchors.right: copyInstallButton.left
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.leftMargin: Style.space(10)
-                anchors.rightMargin: Style.space(6)
-                textFormat: Text.PlainText
-                text: root.installCommand
-                color: root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: root.styleFont.caption
-                elide: Text.ElideRight
-              }
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: strings.t("stopped.help")
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: root.styleFont.caption
+              horizontalAlignment: Text.AlignHCenter
+              wrapMode: Text.WordWrap
+            }
 
-              PanelActionButton {
-                id: copyInstallButton
-                anchors.right: parent.right
-                anchors.rightMargin: Style.space(6)
-                anchors.verticalCenter: parent.verticalCenter
-                iconText: root.installCopied ? "󰄬" : "󰆏"
-                tooltipText: root.installCopied ? strings.t("action.copied") : strings.t("action.copy")
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                onClicked: nx.copyText(root.installCommand)
-              }
+            CommandCopyBox {
+              command: root.startServiceCommand
+              copyKey: "service"
             }
 
             Button {
@@ -1990,6 +2011,47 @@ Panel {
       font.family: root.fontFamily
       font.pixelSize: root.styleFont.bodySmall
       wrapMode: Text.WordWrap
+    }
+  }
+
+  component CommandCopyBox: BorderSurface {
+    id: cmdBox
+    property string command: ""
+    property string copyKey: ""
+    readonly property bool copied: root.copiedKey === cmdBox.copyKey && cmdBox.copyKey !== ""
+    width: parent ? parent.width : 0
+    radius: Style.cornerRadius
+    color: Style.normalFillFor(root.foreground)
+    borderSpec: Border.flat(root.foreground, Style.normalBorderWidth)
+    implicitHeight: Math.max(cmdText.implicitHeight, copyBtn.implicitHeight) + Style.space(12)
+
+    Text {
+      id: cmdText
+      anchors.left: parent.left
+      anchors.right: copyBtn.left
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.leftMargin: Style.space(10)
+      anchors.rightMargin: Style.space(6)
+      textFormat: Text.PlainText
+      text: cmdBox.command
+      color: root.foreground
+      font.family: root.fontFamily
+      font.pixelSize: root.styleFont.caption
+      elide: Text.ElideRight
+    }
+
+    PanelActionButton {
+      id: copyBtn
+      anchors.right: parent.right
+      anchors.rightMargin: Style.space(6)
+      anchors.verticalCenter: parent.verticalCenter
+      iconText: cmdBox.copied ? "󰄬" : "󰆏"
+      tooltipText: cmdBox.copied ? strings.t("action.copied") : strings.t("action.copy")
+      foreground: root.foreground
+      fontFamily: root.fontFamily
+      onClicked: {
+        if (nx.copyText(cmdBox.command)) root._pendingCopyKey = cmdBox.copyKey
+      }
     }
   }
 
