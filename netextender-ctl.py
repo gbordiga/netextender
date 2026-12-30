@@ -925,14 +925,14 @@ def add_args(cleaned):
     return args
 
 
-def finish_add(text, name, server, existed, log_at, cert_warning=False):
+def finish_add(text, name, server, existed, log_at, cert_warning=False, trusted_cert=False):
     lower = (text or "").lower()
     saved_now = (not existed) and profile_saved(name)
     if "has been connected" in lower and "is added" not in lower and not saved_now:
         return {"ok": False, "message": "Disconnect NetExtender before adding a connection"}
     if "is added" in lower or "update a connection" in lower or saved_now:
         result = {"ok": True, "message": "Connection updated" if existed else "Connection added"}
-        if cert_warning or certificate_untrusted(text, server, log_since(log_at)):
+        if (not trusted_cert) and (cert_warning or certificate_untrusted(text, server, log_since(log_at))):
             result["warning"] = "The server certificate is not verified"
         return result
     if "invalid server address" in lower:
@@ -953,7 +953,17 @@ def profile_domain(name):
     return ""
 
 
-def run_nxcli_add(args, domain, timeout, name="", server="", existed=False, log_at=0, clear_domain=False):
+def run_nxcli_add(
+    args,
+    domain,
+    timeout,
+    name="",
+    server="",
+    existed=False,
+    log_at=0,
+    clear_domain=False,
+    interactive=False,
+):
     binary = NXCLI if os.path.isfile(NXCLI) else shutil.which("nxcli")
     if not binary:
         return {"ok": False, "message": "nxcli is not installed"}
@@ -977,6 +987,10 @@ def run_nxcli_add(args, domain, timeout, name="", server="", existed=False, log_
     answered_edit_menu = False
     answered_confirm = False
     declined_cert = False
+    trusted_cert = False
+    cert_prompt_at = 0
+    waiting_cert = False
+    active_cert_prompt = None
     oversized = False
     try:
         while True:
@@ -984,9 +998,18 @@ def run_nxcli_add(args, domain, timeout, name="", server="", existed=False, log_
             if remaining <= 0:
                 kill_and_reap(pid)
                 text = strip_term(bytes(output[:MAX_OUTPUT]).decode("utf-8", "replace"))
-                return finish_add(text or "timed out", name, server, existed, log_at, cert_warning=declined_cert)
-            ready, _, _ = select.select([fd], [], [], min(0.25, remaining))
-            if ready:
+                return finish_add(
+                    text or "timed out",
+                    name,
+                    server,
+                    existed,
+                    log_at,
+                    cert_warning=declined_cert,
+                    trusted_cert=trusted_cert,
+                )
+            watch = [fd, sys.stdin] if interactive else [fd]
+            ready, _, _ = select.select(watch, [], [], min(0.25, remaining))
+            if fd in ready:
                 try:
                     chunk = os.read(fd, 8192)
                 except OSError:
@@ -996,8 +1019,42 @@ def run_nxcli_add(args, domain, timeout, name="", server="", existed=False, log_
                 output.extend(chunk)
             text = strip_term(bytes(output[:MAX_OUTPUT]).decode("utf-8", "replace"))
             lower = text.lower()
+            if interactive and sys.stdin in ready:
+                line = sys.stdin.readline()
+                if not line:
+                    quit_nxcli(pid, fd, text)
+                    return {"ok": False, "message": "Canceled"}
+                try:
+                    reply = json.loads(line)
+                except json.JSONDecodeError:
+                    reply = {}
+                if not isinstance(reply, dict) or reply.get("cancel"):
+                    quit_nxcli(pid, fd, text)
+                    return {"ok": False, "message": "Canceled"}
+                if waiting_cert:
+                    answer = str(reply.get("answer") or "").strip()
+                    allowed = {
+                        str(choice.get("id") or "").lower()
+                        for choice in ((active_cert_prompt or {}).get("choices") or [])
+                    }
+                    if (not answer) or (allowed and answer.lower() not in allowed) or not SAFE_ANSWER.match(answer):
+                        quit_nxcli(pid, fd, text)
+                        return {"ok": False, "message": "Login answer contains unsupported characters"}
+                    os.write(fd, (answer + "\n").encode("utf-8"))
+                    cert_prompt_at = len(text)
+                    waiting_cert = False
+                    active_cert_prompt = None
+                    if answer.lower() == "q":
+                        declined_cert = True
+                    elif answer.lower() == "t":
+                        trusted_cert = True
+                    deadline = time.monotonic() + timeout
+                    continue
             recent = lower[menu_at:]
-            if (not answered_domain) and "please input domain name" in recent:
+            cert_recent = lower[cert_prompt_at:]
+            if waiting_cert:
+                pass
+            elif (not answered_domain) and "please input domain name" in recent:
                 os.write(fd, (domain + "\n").encode("utf-8"))
                 answered_domain = True
             elif (not answered_domain) and "please select a domain" in recent:
@@ -1014,11 +1071,20 @@ def run_nxcli_add(args, domain, timeout, name="", server="", existed=False, log_
             elif otp_waiting(text):
                 kill_and_reap(pid)
                 return {"ok": False, "message": "NetExtender is still waiting for the verification code"}
-            elif "do you want to proceed" in lower and not declined_cert:
-                # Never grant blanket persistent trust while saving a profile;
-                # nxcli will prompt interactively on the actual connect session.
-                os.write(fd, b"Q\n")
-                declined_cert = True
+            elif "do you want to proceed" in cert_recent and (interactive or not declined_cert):
+                if interactive:
+                    prompt = classify_prompt(text[cert_prompt_at:])
+                    if prompt and prompt.get("kind") == "choice" and prompt.get("choices"):
+                        emit(prompt)
+                        waiting_cert = True
+                        active_cert_prompt = prompt
+                        deadline = time.monotonic() + LOGIN_TIMEOUT
+                else:
+                    # Never grant blanket persistent trust automatically;
+                    # non-interactive callers decline and require explicit review.
+                    os.write(fd, b"Q\n")
+                    cert_prompt_at = len(text)
+                    declined_cert = True
             elif (not answered_save) and "save this connection anyway" in lower:
                 os.write(fd, b"Y\n")
                 answered_save = True
@@ -1053,10 +1119,18 @@ def run_nxcli_add(args, domain, timeout, name="", server="", existed=False, log_
     text = strip_term(bytes(output[:MAX_OUTPUT]).decode("utf-8", "replace"))
     if oversized and "is added" not in text.lower():
         return {"ok": False, "message": "nxcli output was too large"}
-    return finish_add(text, name, server, existed, log_at, cert_warning=declined_cert)
+    return finish_add(
+        text,
+        name,
+        server,
+        existed,
+        log_at,
+        cert_warning=declined_cert,
+        trusted_cert=trusted_cert,
+    )
 
 
-def add_connection(payload):
+def add_connection(payload, interactive=False):
     cleaned, error = validate_add(payload)
     if error:
         return {"ok": False, "message": error}
@@ -1067,9 +1141,9 @@ def add_connection(payload):
         return {"ok": False, "message": "Another NetExtender login is already in progress"}
     # nxcli ignores -d and then saves an empty domain. The interactive
     # prompt is what actually stores the domain on the profile.
-    # Persistent certificate-trust overrides are omitted so TLS verification
-    # is not permanently bypassed; self-signed certificates are verified and
-    # trusted interactively during connect-session.
+    # Persistent certificate-trust overrides are omitted so TLS verification is
+    # never bypassed blindly; when interactive, nxcli's own certificate prompt
+    # is forwarded directly to the panel.
     result = run_nxcli_add(
         add_args(cleaned),
         cleaned["domain"],
@@ -1078,6 +1152,7 @@ def add_connection(payload):
         server=cleaned["server"],
         existed=profile_saved(cleaned["name"]),
         log_at=log_offset(),
+        interactive=interactive,
     )
     if result.get("ok"):
         warning = save_connection_password(cleaned["name"], password)
@@ -1345,7 +1420,7 @@ def edit_args(cleaned):
     ]
 
 
-def edit_connection(payload):
+def edit_connection(payload, interactive=False):
     cleaned, error = validate_add(payload)
     if error:
         return {"ok": False, "message": error}
@@ -1368,6 +1443,7 @@ def edit_connection(payload):
         server=cleaned["server"],
         existed=True,
         log_at=log_offset(),
+        interactive=interactive,
     )
     updated = result if result.get("ok") else None
     message = str(result.get("message") or "")
@@ -1377,6 +1453,7 @@ def edit_connection(payload):
         "failed" in message.lower()
         or "cancel edit" in message.lower()
         or "not trusted" in message.lower()
+        or "canceled" in message.lower()
     )
     if updated is None and not failed:
         profiles = load_profiles_from_file() or []
@@ -1396,6 +1473,7 @@ def edit_connection(payload):
             existed=True,
             log_at=log_offset(),
             clear_domain=True,
+            interactive=interactive,
         )
         if not cleared.get("ok"):
             return {"ok": False, "message": str(cleared.get("message") or "Could not update the connection")}
@@ -1876,6 +1954,31 @@ def extract_choice_detail(preceding_text, prompt_window):
     cert_markers = ("certificate", "issuer", "subject", "fingerprint", "sha256", "sha-256", "sha1", "valid", "x509", "self-signed")
     if not blob or not any(marker in lower for marker in cert_markers):
         return ""
+    cert_start = blob.lower().rfind("certificate:")
+    if cert_start >= 0:
+        cert_lines = blob[cert_start:].splitlines()
+        summary = []
+        i = 0
+        while i < len(cert_lines):
+            text = cert_lines[i].strip()
+            low = text.lower()
+            if low.startswith(("subject:", "issuer:", "serial number:", "not before:", "not after")):
+                summary.append(clip(text, 120))
+            elif low.startswith(("sha256:", "sha-256:", "sha1:", "sha-1:")):
+                parts = [text]
+                while i + 1 < len(cert_lines):
+                    nxt = cert_lines[i + 1].strip()
+                    if nxt and re.match(r"^[0-9a-f]{2}(?::[0-9a-f]{2})+:?$", nxt, re.I):
+                        parts.append(nxt)
+                        i += 1
+                    else:
+                        break
+                joined = re.sub(r":\s+", ":", "".join(parts[1:])) if len(parts) > 1 else ""
+                line = (parts[0] + joined) if joined else parts[0]
+                summary.append(clip(re.sub(r"\s+", " ", line), 140))
+            i += 1
+        if summary:
+            return clip("\n".join(summary), 700)
     kept = []
     for line in blob.splitlines():
         text = line.strip()
@@ -1889,7 +1992,8 @@ def extract_choice_detail(preceding_text, prompt_window):
 
 
 def classify_prompt(text):
-    tail = text[-1500:]
+    source = text[-8000:]
+    tail = source[-1500:]
     lower = tail.lower()
     candidates = []
 
@@ -1931,7 +2035,8 @@ def classify_prompt(text):
     if kind == "choice":
         window = tail[pos:pos + 220]
         choices = parse_letter_choices(window)
-        detail = extract_choice_detail(tail[:pos], window)
+        tail_offset = len(source) - len(tail)
+        detail = extract_choice_detail(source[:tail_offset + pos], window)
         if not choices and "is that ok" in marker:
             choices = [
                 {"id": "y", "label": "Yes"},
@@ -2165,6 +2270,18 @@ def main(argv):
     if command == "log-debug":
         result = set_log_debug((argv[2] if len(argv) > 2 else "") == "on")
         emit(result)
+        return 0 if result.get("ok") else 2
+    if command in ("add-session", "edit-session"):
+        try:
+            payload = read_json_line()
+        except json.JSONDecodeError:
+            emit({"event": "done", "ok": False, "message": "Connection details are not valid JSON"})
+            return 2
+        if command == "add-session":
+            result = add_connection(payload, interactive=True)
+        else:
+            result = edit_connection(payload, interactive=True)
+        emit({"event": "done", **result})
         return 0 if result.get("ok") else 2
     if command in ("add", "edit", "cert-add", "settings", "proxy"):
         try:

@@ -508,7 +508,7 @@ class QmlSinkTest(unittest.TestCase):
         service = (ROOT / "Service.qml").read_text(encoding="utf-8")
         self.assertIn('helperCommand(["connect-session", String(name)])', service)
         self.assertNotIn("nxcli connect", service)
-        self.assertIn('helperCommand(["add"])', service)
+        self.assertIn('helperCommand([mode === "edit" ? "edit-session" : "add-session"])', service)
         self.assertIn("stdinEnabled = true", service)
         self.assertNotIn("bash", service)
         self.assertNotIn('bar.run("nxcli connect', service)
@@ -1687,6 +1687,224 @@ class ReviewFixTest(unittest.TestCase):
         self.assertIn('"Could not verify that the pending login ended": "error.cancelPendingLoginVerify"', model)
         self.assertIn("error.cancelPendingLoginVerify", english)
         self.assertIn('parsed.loginStatus === "clear"', service)
+
+    def test_extract_choice_detail_summarizes_full_view_certificate_dump(self):
+        rsa_lines = "\n".join(f"            \t{'ab:' * 15}cd" for _ in range(30))
+        sig_lines = "\n".join(f"    \t{'ef:' * 15}01" for _ in range(15))
+        output = (
+            "Certificate:\n"
+            "    Data:\n"
+            "        Version: 3 (0x3)\n"
+            "        Serial Number: 12345 (0x3039)\n"
+            "    Signature Algorithm: SHA256-RSA\n"
+            "        Issuer: CN=vpn.example.test,O=Example\n"
+            "        Validity:\n"
+            "            Not Before: 2026-01-01 00:00:00 +0000 UTC\n"
+            "            Not After : 2036-01-01 00:00:00 +0000 UTC\n"
+            "        Subject: CN=vpn.example.test,O=Example\n"
+            "        Subject Public Key Info:\n"
+            "            Public Key Algorithm: RSA\n"
+            "            Public Key:\n"
+            f"{rsa_lines}\n"
+            "    Signature:\n"
+            f"{sig_lines}\n"
+            "    Fingerprint:\n"
+            "        SHA256: 0c:56:18:99:b3:b1:7a:a3:bd:5f:a5:53:2a:e0:3c:93:6f:c5:30:f2:\n"
+            "        \tc9:52:4b:ad:f8:79:f3:01:d3:d5:f1:fa\n"
+            "        SHA1:   34:e9:8e:97:a9:e7:84:9d:a7:a9:02:48:e0:b1:8c:c6:1b:27:b9:f0\n"
+            "Do you want to proceed? (T:Trust, V:View Certificate, Q:Quit)"
+        )
+        prompt = ctl.classify_prompt(output)
+        self.assertIsNotNone(prompt)
+        self.assertEqual(prompt["kind"], "choice")
+        detail = prompt["detail"]
+        self.assertIn("Subject: CN=vpn.example.test,O=Example", detail)
+        self.assertIn("Issuer: CN=vpn.example.test,O=Example", detail)
+        self.assertIn("Not Before: 2026-01-01", detail)
+        self.assertIn("0c:56:18:99:b3:b1:7a:a3:bd:5f:a5:53:2a:e0:3c:93:6f:c5:30:f2:c9:52:4b:ad:f8:79:f3:01:d3:d5:f1:fa", detail)
+        self.assertIn("SHA1: 34:e9:8e:97", detail)
+        self.assertNotIn("ab:ab:ab:", detail)
+
+    def test_add_session_supports_interactive_view_and_trust_certificate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "nxcli"
+            binary.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "sys.stdout.write(\n"
+                "    'Server certificate issue: self signed\\n'\n"
+                "    'Certificate Issue To: vpn.example.test\\n'\n"
+                "    'Certificate Issue By: vpn.example.test\\n'\n"
+                "    'Do you want to proceed? (T:Trust, V:View Certificate, Q:Quit)'\n"
+                ")\n"
+                "sys.stdout.flush()\n"
+                "first = sys.stdin.readline().strip().upper()\n"
+                "if first != 'V':\n"
+                "    sys.stdout.write('Error: Quit\\n')\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write(\n"
+                "    'Certificate:\\n'\n"
+                "    '    Issuer: CN=vpn.example.test\\n'\n"
+                "    '    Subject: CN=vpn.example.test\\n'\n"
+                "    '    Fingerprint:\\n'\n"
+                "    '        SHA256: 0c:56:18:99:b3:b1:7a:a3:bd:5f:a5:53:2a:e0:3c:93:6f:c5:30:f2:\\n'\n"
+                "    '        \\tc9:52:4b:ad:f8:79:f3:01:d3:d5:f1:fa\\n'\n"
+                "    'Do you want to proceed? (T:Trust, V:View Certificate, Q:Quit)'\n"
+                ")\n"
+                "sys.stdout.flush()\n"
+                "second = sys.stdin.readline().strip().upper()\n"
+                "if second != 'T':\n"
+                "    sys.stdout.write('Error: Quit\\n')\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write('| 0 | Choose During Login | |\\n| 1 | CORP | local |\\nPlease select a domain(id) to login: ')\n"
+                "sys.stdout.flush()\n"
+                "if sys.stdin.readline().strip() != '1':\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write('Connection office is added\\n')\n"
+                "sys.stdout.flush()\n",
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+            helper = ROOT / "netextender-ctl.py"
+            source = helper.read_text(encoding="utf-8").replace(
+                'NXCLI = "/opt/netextender/nxcli"',
+                f'NXCLI = "{binary}"',
+            ).replace(
+                'def pending_login():\n    return login_status()[0] == "pending"',
+                "def pending_login():\n    return False",
+            )
+            fake_helper = Path(tmp) / "helper.py"
+            fake_helper.write_text(source, encoding="utf-8")
+            proc = __import__("subprocess").Popen(
+                ["python3", "-I", str(fake_helper), "add-session"],
+                stdin=__import__("subprocess").PIPE,
+                stdout=__import__("subprocess").PIPE,
+                stderr=__import__("subprocess").PIPE,
+                text=True,
+            )
+            events = []
+            try:
+                proc.stdin.write(json.dumps({
+                    "name": "office",
+                    "server": "vpn.example.test",
+                    "username": "ada",
+                    "domain": "CORP",
+                    "protocol": "Auto",
+                    "password": "",
+                }) + "\n")
+                proc.stdin.flush()
+                step = 0
+                deadline = __import__("time").monotonic() + 8
+                while __import__("time").monotonic() < deadline:
+                    line = proc.stdout.readline()
+                    if not line:
+                        break
+                    event = json.loads(line)
+                    events.append(event)
+                    if event.get("event") == "prompt" and step == 0:
+                        self.assertIn("Certificate Issue To: vpn.example.test", event.get("detail", ""))
+                        proc.stdin.write(json.dumps({"answer": "V"}) + "\n")
+                        proc.stdin.flush()
+                        step = 1
+                    elif event.get("event") == "prompt" and step == 1:
+                        self.assertIn("SHA256: 0c:56:18:99", event.get("detail", ""))
+                        proc.stdin.write(json.dumps({"answer": "T"}) + "\n")
+                        proc.stdin.flush()
+                        step = 2
+                    elif event.get("event") == "done":
+                        break
+                proc.wait(timeout=5)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream:
+                        stream.close()
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual([e["event"] for e in events], ["prompt", "prompt", "done"])
+        self.assertTrue(events[-1]["ok"], events[-1])
+        self.assertEqual(events[-1]["message"], "Connection added")
+        self.assertNotIn("warning", events[-1])
+
+    def test_add_session_reports_untrusted_when_user_quits_cert_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "nxcli"
+            binary.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "sys.stdout.write('Server certificate issue: self signed\\nDo you want to proceed? (T:Trust, V:View Certificate, Q:Quit)')\n"
+                "sys.stdout.flush()\n"
+                "ans = sys.stdin.readline().strip().upper()\n"
+                "sys.stdout.write('Error: Quit\\n')\n"
+                "sys.exit(1)\n",
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+            helper = ROOT / "netextender-ctl.py"
+            source = helper.read_text(encoding="utf-8").replace(
+                'NXCLI = "/opt/netextender/nxcli"',
+                f'NXCLI = "{binary}"',
+            ).replace(
+                'def pending_login():\n    return login_status()[0] == "pending"',
+                "def pending_login():\n    return False",
+            )
+            fake_helper = Path(tmp) / "helper.py"
+            fake_helper.write_text(source, encoding="utf-8")
+            proc = __import__("subprocess").Popen(
+                ["python3", "-I", str(fake_helper), "add-session"],
+                stdin=__import__("subprocess").PIPE,
+                stdout=__import__("subprocess").PIPE,
+                stderr=__import__("subprocess").PIPE,
+                text=True,
+            )
+            events = []
+            try:
+                proc.stdin.write(json.dumps({
+                    "name": "office",
+                    "server": "vpn.example.test",
+                    "username": "ada",
+                    "domain": "CORP",
+                    "protocol": "Auto",
+                    "password": "",
+                }) + "\n")
+                proc.stdin.flush()
+                while True:
+                    line = proc.stdout.readline()
+                    if not line:
+                        break
+                    event = json.loads(line)
+                    events.append(event)
+                    if event.get("event") == "prompt":
+                        proc.stdin.write(json.dumps({"answer": "Q"}) + "\n")
+                        proc.stdin.flush()
+                    elif event.get("event") == "done":
+                        break
+                proc.wait(timeout=5)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream:
+                        stream.close()
+        self.assertEqual(proc.returncode, 2)
+        self.assertFalse(events[-1]["ok"])
+        self.assertEqual(events[-1]["message"], "The server certificate is not trusted")
+
+    def test_interactive_add_qml_and_i18n_wiring(self):
+        panel = (ROOT / "Panel.qml").read_text(encoding="utf-8")
+        service = (ROOT / "Service.qml").read_text(encoding="utf-8")
+        model = (ROOT / "Model.js").read_text(encoding="utf-8")
+        english = json.loads((ROOT / "i18n" / "en.json").read_text(encoding="utf-8"))
+        italian = json.loads((ROOT / "i18n" / "it.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(english.keys()), set(italian.keys()))
+        self.assertIn("add-session", service)
+        self.assertIn("edit-session", service)
+        self.assertIn("nx.addPromptActive", panel)
+        self.assertIn("nx.answerAdd(", panel)
+        self.assertIn("login.certVerify", english)
+        self.assertIn('"Canceled": "error.canceled"', model)
 
 
 if __name__ == "__main__":

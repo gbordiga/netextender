@@ -42,6 +42,10 @@ Item {
   property bool refreshing: false
   property bool connecting: false
   property bool adding: false
+  property bool addPromptActive: false
+  property string addPrompt: ""
+  property string addDetail: ""
+  property var addChoices: []
   property bool managing: false
   property bool statusReady: false
   property bool statusOk: false
@@ -64,6 +68,7 @@ Item {
   property string _actionKind: ""
   property string _addOutput: ""
   property string _addPayload: ""
+  property string _addMode: ""
   property string _manageOutput: ""
   property string _managePayload: ""
   property string _manageKind: ""
@@ -254,7 +259,7 @@ Item {
     if (parsed.event === "prompt") {
       loginKind = String(parsed.kind || "")
       loginPrompt = Model.plainText(parsed.prompt, 180)
-      loginDetail = Model.plainText(parsed.detail, 600)
+      loginDetail = Model.plainText(parsed.detail, 700)
       loginSecret = parsed.secret === true
       loginChoices = Array.isArray(parsed.choices) ? parsed.choices.slice(0, 12) : []
       loginInfo = ""
@@ -352,7 +357,7 @@ Item {
     startManage(kind, args, payload)
   }
 
-  function addProfile(fields) {
+  function startSave(mode, fields) {
     if (addProcess.running) return
     if (!statusReady) {
       refresh()
@@ -365,19 +370,80 @@ Item {
       addFinished(false)
       return
     }
+    addCancelWatchdog.stop()
     adding = true
+    addPromptActive = false
+    addPrompt = ""
+    addDetail = ""
+    addChoices = []
     clearActionError()
     _addSettled = false
+    _addMode = mode
     _addOutput = ""
     _addPayload = JSON.stringify(fields || {})
     addProcess.stdinEnabled = true
-    addProcess.command = helperCommand(["add"])
+    addProcess.command = helperCommand([mode === "edit" ? "edit-session" : "add-session"])
     addProcess.running = true
     addWatchdog.restart()
   }
 
+  function addProfile(fields) {
+    startSave("add", fields)
+  }
+
   function editProfile(fields) {
-    runManage("edit", ["edit"], fields || {})
+    startSave("edit", fields)
+  }
+
+  function answerAdd(value) {
+    if (!addProcess.running) return
+    var answer = String(value || "")
+    addProcess.write(JSON.stringify({ answer: answer }) + "\n")
+    addChoices = []
+    if (answer.toLowerCase() !== "v") {
+      addPromptActive = false
+      addPrompt = ""
+      addDetail = ""
+    }
+    addWatchdog.restart()
+  }
+
+  function handleAddLine(line) {
+    if (_addSettled) return
+    var parsed = null
+    try { parsed = JSON.parse(String(line || "")) } catch (error) { parsed = null }
+    if (!parsed) return
+    if (parsed.event === "prompt") {
+      addWatchdog.stop()
+      addPrompt = Model.plainText(parsed.prompt, 180)
+      addDetail = Model.plainText(parsed.detail, 700)
+      addChoices = Array.isArray(parsed.choices) ? parsed.choices.slice(0, 12) : []
+      addPromptActive = true
+    } else if (parsed.event === "done") {
+      finishAdd(parsed)
+    }
+  }
+
+  function finishAdd(parsed) {
+    if (_addSettled) return
+    _addSettled = true
+    addWatchdog.stop()
+    addCancelWatchdog.stop()
+    adding = false
+    addPromptActive = false
+    addPrompt = ""
+    addDetail = ""
+    addChoices = []
+    var fallback = _addMode === "edit" ? "Could not update the connection" : "Could not add the connection"
+    if (parsed && parsed.ok === true) {
+      clearActionError()
+      if (parsed.warning) showActionError(parsed.warning)
+      addFinished(true)
+    } else {
+      showActionError((parsed && parsed.message) || fallback)
+      addFinished(false)
+    }
+    delayedRefresh.restart()
   }
 
   function deleteProfile(name) {
@@ -430,8 +496,17 @@ Item {
   function cancelAdd() {
     addWatchdog.stop()
     _addSettled = true
-    if (addProcess.running) addProcess.running = false
     adding = false
+    addPromptActive = false
+    addPrompt = ""
+    addDetail = ""
+    addChoices = []
+    if (!addProcess.running) {
+      addCancelWatchdog.stop()
+      return
+    }
+    addProcess.write(JSON.stringify({ cancel: true }) + "\n")
+    addCancelWatchdog.restart()
   }
 
   function cancelManage() {
@@ -545,31 +620,25 @@ Item {
     running: false
     command: []
     stdinEnabled: true
-    stdout: StdioCollector { id: addStdout; waitForEnd: true; onStreamFinished: root._addOutput = text }
+    stdout: SplitParser { onRead: function(line) { root.handleAddLine(line) } }
     onStarted: {
       write(root._addPayload + "\n")
-      stdinEnabled = false
     }
     onExited: function(exitCode) {
       addWatchdog.stop()
+      addCancelWatchdog.stop()
       root.adding = false
+      root.addPromptActive = false
+      root.addPrompt = ""
+      root.addDetail = ""
+      root.addChoices = []
       if (root._addSettled) {
         root._addSettled = false
+        delayedRefresh.restart()
         return
       }
-      root._addSettled = true
-      var stdout = String(addStdout.text || root._addOutput || "")
-      var parsed = null
-      try { parsed = JSON.parse(stdout) } catch (error) { parsed = null }
-      if (parsed && parsed.ok === true) {
-        root.clearActionError()
-        if (parsed.warning) root.showActionError(parsed.warning)
-        root.addFinished(true)
-      } else {
-        root.showActionError((parsed && parsed.message) || stdout || "Could not add the connection")
-        root.addFinished(false)
-      }
-      delayedRefresh.restart()
+      var fallback = root._addMode === "edit" ? "Could not update the connection" : "Could not add the connection"
+      root.finishAdd({ ok: exitCode === 0, message: fallback })
     }
   }
 
@@ -681,6 +750,16 @@ Item {
   }
 
   Timer {
+    id: addCancelWatchdog
+    interval: 3000
+    repeat: false
+    onTriggered: {
+      if (addProcess.running) addProcess.running = false
+      delayedRefresh.restart()
+    }
+  }
+
+  Timer {
     id: addWatchdog
     interval: 50000
     repeat: false
@@ -689,6 +768,10 @@ Item {
       root._addSettled = true
       addProcess.running = false
       root.adding = false
+      root.addPromptActive = false
+      root.addPrompt = ""
+      root.addDetail = ""
+      root.addChoices = []
       root.showActionError("Saving the connection timed out")
       root.addFinished(false)
     }

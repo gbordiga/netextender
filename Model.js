@@ -67,6 +67,7 @@ function errorKey(message) {
     "Could not verify that the pending login ended": "error.cancelPendingLoginVerify",
     "Login timed out": "error.loginTimeout",
     "Login canceled": "error.loginCanceled",
+    "Canceled": "error.canceled",
     "Login answer contains unsupported characters": "error.loginAnswer",
     "Choose a .p12 or .pfx certificate file": "error.certFile",
     "Certificate password contains unsupported characters": "error.certPassword",

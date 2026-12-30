@@ -16,6 +16,7 @@ Panel {
   readonly property var panelFlick: loadedPanel ? loadedPanel.panelFlick : null
   readonly property var profileColumn: loadedPanel ? loadedPanel.profileColumn : null
   readonly property var addButton: loadedPanel ? loadedPanel.addButton : null
+  readonly property var addCertPrompt: loadedPanel ? loadedPanel.addCertPrompt : null
   readonly property var formError: loadedPanel ? loadedPanel.formError : null
   readonly property var manageColumn: loadedPanel ? loadedPanel.manageColumn : null
 
@@ -684,6 +685,13 @@ Panel {
         })
       }
     }
+    function onAddPromptActiveChanged() {
+      if (nx.addPromptActive) {
+        Qt.callLater(function() {
+          if (root.addCertPrompt) root.scrollItemIntoView(root.addCertPrompt)
+        })
+      }
+    }
     function onManageFinished(ok, kind) {
       if (ok && kind === "edit") root.closeForm()
       if (ok && (kind === "settings" || kind === "proxy")) root.loadManageFields()
@@ -796,6 +804,7 @@ Panel {
       property alias serverField: serverField
       property alias passwordField: passwordField
       property alias addButton: addButton
+      property alias addCertPrompt: addCertPrompt
       property alias formError: formError
       property alias loginField: loginField
       property alias certPathField: certPathField
@@ -1346,10 +1355,69 @@ Panel {
               }
             }
 
+            Column {
+              id: addCertPrompt
+              visible: nx.addPromptActive
+              width: parent.width
+              spacing: Style.space(8)
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: strings.t("login.certVerify")
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: root.styleFont.bodySmall
+                wrapMode: Text.WordWrap
+              }
+
+              BorderSurface {
+                visible: nx.addDetail !== ""
+                width: parent.width
+                radius: Style.cornerRadius
+                color: Style.normalFillFor(root.foreground)
+                borderSpec: Border.flat(root.foreground, Style.normalBorderWidth)
+                implicitHeight: addCertDetailText.implicitHeight + Style.space(16)
+
+                Text {
+                  id: addCertDetailText
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  anchors.leftMargin: Style.space(10)
+                  anchors.rightMargin: Style.space(10)
+                  textFormat: Text.PlainText
+                  text: nx.addDetail
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: root.styleFont.caption
+                  wrapMode: Text.WrapAnywhere
+                }
+              }
+
+              Column {
+                visible: nx.addChoices.length > 0
+                width: parent.width
+                spacing: Style.space(6)
+                Repeater {
+                  model: nx.addChoices
+                  Button {
+                    required property var modelData
+                    width: parent.width
+                    text: String(modelData.id) + "  " + root.choiceLabel(modelData)
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    onClicked: nx.answerAdd(String(modelData.id))
+                  }
+                }
+              }
+            }
+
             Row {
               width: parent.width
               spacing: Style.space(8)
               Button {
+                visible: !nx.addPromptActive
                 text: (nx.adding || nx.managing) ? strings.t("form.saving") : strings.t("form.save")
                 selected: true
                 foreground: root.foreground
