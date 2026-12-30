@@ -63,6 +63,17 @@ DOMAIN_ROW = re.compile(
 
 CONNECTED_KEYS = ("connected", "isconnected")
 STATE_KEYS = ("state", "status", "sessionstate")
+PENDING_STATE_TOKENS = ("logging", "totp", "otp", "mfa", "passcode", "authenticat", "connecting", "pending")
+CLEAR_JSON_STATE_RE = re.compile(
+    r"^(?:state\s*[:_-]?\s*)?(?:disconnected|not\s+connected|connected|idle|down|up|online|offline|logged\s*out|logout|established)$",
+    re.I,
+)
+STATUS_ERROR_RE = re.compile(
+    r"(?:\b(?:error|failed|denied|timeout|exception|traceback)\b|timed\s+out|not\s+found|usage:|unknown command|unable to\b|cannot\b|nx service|neservice|\bdaemon\b)",
+    re.I,
+)
+CLEAR_TEXT_STATUS = re.compile(r"\b(?:disconnected|not\s+connected|connected|idle|logged\s+out)\b", re.I)
+CLEAR_COMPACT_STATUS = re.compile(r"state(?:disconnected|connected|idle|logout)\b", re.I)
 NAME_KEYS = ("name", "connection", "connectionname", "profilename", "profile")
 SERVER_KEYS = ("server", "host", "gateway")
 SUFFIX_KEYS = ("domainsuffixes", "dnssuffix", "dnssuffixes", "dnssuffixlist")
@@ -241,7 +252,9 @@ def parse_json_status(payload):
             connected = flag if connected is None else (connected or flag)
         state = str(first_value(item, STATE_KEYS) or "").lower()
         if state:
-            if any(token in state for token in ("disconnect", "idle", "down", "logout")):
+            if any(token in state for token in PENDING_STATE_TOKENS):
+                connected = False if connected is None else connected
+            elif any(token in state for token in ("disconnect", "idle", "down", "logout")):
                 connected = False if connected is None else connected
             elif any(token in state for token in ("connect", "up", "online", "established")):
                 connected = True
@@ -679,7 +692,9 @@ def snapshot():
     connected = False
     info = parse_text_status("")
     error = ""
+    code = 0
     raw = ""
+    run_error = ""
     if installed:
         service = service_active()
         if service:
@@ -721,13 +736,18 @@ def snapshot():
             info["connection"] = profiles[0].get("name") or ""
     dns_suffix = suffix_text(info.get("dnsSuffix")) if connected else ""
     version = cli_version() if installed else ""
-    pending = bool(service and not connected and status_has_pending_login(raw))
+    if not installed or not service or connected:
+        login_state = "clear"
+    else:
+        login_state, _ = classify_login_status(code, raw, run_error)
+    pending = login_state == "pending"
     return {
         "ok": error == "",
         "installed": installed,
         "service": service,
         "connected": connected,
         "pendingLogin": pending,
+        "loginStatus": login_state,
         "cliVersion": version,
         "testedCliVersion": TESTED_CLI_VERSION,
         "cliVersionMismatch": cli_version_mismatch(version),
@@ -1643,14 +1663,97 @@ def otp_waiting(text):
     return "verification code" in lower or ("input passcode" in lower and "do you want to proceed" in lower)
 
 
+def _json_login_state(payload):
+    text = (payload or "").strip()
+    if not text:
+        return None
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start < 0 or end <= start:
+            return None
+        try:
+            data = json.loads(text[start : end + 1])
+        except json.JSONDecodeError:
+            return None
+    dicts = []
+    walk_dicts(data, dicts)
+    saw_clear = False
+    saw_unknown_state = False
+    for item in dicts:
+        state = str(first_value(item, STATE_KEYS) or "").strip().lower()
+        if not state:
+            continue
+        compact_state = state.replace(" ", "")
+        if "needtotp" in compact_state or "statelogging" in compact_state or any(
+            token in state for token in PENDING_STATE_TOKENS
+        ):
+            return "pending"
+        if CLEAR_JSON_STATE_RE.match(state):
+            saw_clear = True
+        else:
+            saw_unknown_state = True
+    if saw_unknown_state:
+        return "unknown"
+    if saw_clear:
+        return "clear"
+    if parse_json_status(text) is not None:
+        return "clear"
+    return "unknown"
+
+
 def status_has_pending_login(raw):
     compact = (raw or "").lower().replace(" ", "")
-    return "needtotp" in compact or "statelogging" in compact
+    if "needtotp" in compact or "statelogging" in compact:
+        return True
+    return _json_login_state(raw) == "pending"
+
+
+def classify_login_status(code, raw, run_error=""):
+    if status_has_pending_login(raw):
+        return "pending", ""
+    text = str(raw or "")
+    lower = text.lower()
+    err_lower = str(run_error or "").lower()
+    if "nxcli is not installed" in err_lower or (code == 127 and not text.strip()):
+        return "unknown", "nxcli is not installed"
+    if "failed to set terminal" in lower:
+        return "unknown", "nxcli needs a terminal"
+    if "connect to nx service failed" in lower:
+        return "unknown", "NetExtender service is not reachable"
+    if run_error:
+        if "output was too large" in err_lower:
+            return "unknown", "nxcli output was too large"
+        return "unknown", "Status error"
+    if code != 0:
+        return "unknown", "Status error"
+    stripped = text.strip()
+    if not stripped:
+        return "unknown", "Status error"
+    json_state = _json_login_state(stripped)
+    if json_state == "pending":
+        return "pending", ""
+    if json_state == "clear":
+        return "clear", ""
+    if json_state == "unknown":
+        return "unknown", "Status error"
+    if STATUS_ERROR_RE.search(lower):
+        return "unknown", "Status error"
+    compact = lower.replace(" ", "")
+    if CLEAR_TEXT_STATUS.search(lower) or CLEAR_COMPACT_STATUS.search(compact):
+        return "clear", ""
+    return "unknown", "Status error"
+
+
+def login_status():
+    code, raw, error = run_nxcli(["status"], STATUS_TIMEOUT)
+    return classify_login_status(code, raw, error)
 
 
 def pending_login():
-    _, raw, _ = run_nxcli(["status"], STATUS_TIMEOUT)
-    return status_has_pending_login(raw)
+    return login_status()[0] == "pending"
 
 
 def pending_totp():
@@ -1688,11 +1791,14 @@ def quit_nxcli(pid, fd, text=""):
 
 
 def cancel_pending_login():
-    if not pending_login():
-        return {"ok": True, "message": "No pending login"}
-    binary = NXCLI if os.path.isfile(NXCLI) else shutil.which("nxcli")
+    binary = nxcli_binary()
     if not binary:
         return {"ok": False, "message": "nxcli is not installed"}
+    state, detail = login_status()
+    if state == "clear":
+        return {"ok": True, "message": "No pending login"}
+    if state != "pending":
+        return {"ok": False, "message": detail or "Status error"}
     env = os.environ.copy()
     env["TERM"] = "dumb"
     env["NXCLI_NO_COLOR"] = "1"
@@ -1706,6 +1812,7 @@ def cancel_pending_login():
     started = time.monotonic()
     deadline = started + 5
     answered = False
+    reaped = False
     try:
         while time.monotonic() < deadline:
             ready, _, _ = select.select([fd], [], [], 0.2)
@@ -1732,17 +1839,25 @@ def cancel_pending_login():
                 except OSError:
                     answered = True
             if os.waitpid(pid, os.WNOHANG)[0]:
+                reaped = True
                 break
         else:
             kill_and_reap(pid)
+            reaped = True
     finally:
+        if not reaped:
+            if not wait_pid_exit(pid, 1.0):
+                kill_and_reap(pid)
         try:
             os.close(fd)
         except OSError:
             pass
-    if pending_login():
+    state, _ = login_status()
+    if state == "clear":
+        return {"ok": True, "message": "Login canceled"}
+    if state == "pending":
         return {"ok": False, "message": "Could not cancel the pending login"}
-    return {"ok": True, "message": "Login canceled"}
+    return {"ok": False, "message": "Could not verify that the pending login ended"}
 
 
 def passcode_menu_choice(prompt):

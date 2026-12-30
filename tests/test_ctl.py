@@ -437,8 +437,8 @@ class LoginPromptTest(unittest.TestCase):
                 "def session_connected():\n    return bool(snapshot().get(\"connected\"))",
                 "def session_connected():\n    return False",
             ).replace(
-                "def pending_login():\n    _, raw, _ = run_nxcli([\"status\"], STATUS_TIMEOUT)",
-                "def pending_login():\n    return False\n    _, raw, _ = run_nxcli([\"status\"], STATUS_TIMEOUT)",
+                'def pending_login():\n    return login_status()[0] == "pending"',
+                "def pending_login():\n    return False",
             )
             fake_helper = Path(tmp) / "helper.py"
             fake_helper.write_text(source, encoding="utf-8")
@@ -1472,48 +1472,174 @@ class ReviewFixTest(unittest.TestCase):
                 encoding="utf-8",
             )
             binary.chmod(0o755)
-            old_pending = ctl.pending_login
+            old_run = ctl.run_nxcli
             old_nxcli = ctl.NXCLI
             ctl.NXCLI = str(binary)
-            ctl.pending_login = lambda: not canceled.is_file()
+            ctl.run_nxcli = lambda args, timeout: (
+                (0, "NetExtender is disconnected.\n", "")
+                if canceled.is_file()
+                else (0, "StateLogging\n", "")
+            )
             try:
                 result = ctl.cancel_pending_login()
             finally:
-                ctl.pending_login = old_pending
+                ctl.run_nxcli = old_run
                 ctl.NXCLI = old_nxcli
             self.assertTrue(result["ok"], result)
             self.assertEqual(result["message"], "Login canceled")
             self.assertTrue(canceled.is_file())
 
-    def test_cancel_pending_login_noop_when_nothing_pending(self):
-        old_pending = ctl.pending_login
-        old_nxcli = ctl.NXCLI
-        ctl.pending_login = lambda: False
-        ctl.NXCLI = "/nonexistent/nxcli"
+    def test_cancel_pending_login_noop_when_clear_status_confirmed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            called = Path(tmp) / "called"
+            binary = Path(tmp) / "nxcli"
+            binary.write_text(
+                "#!/usr/bin/env python3\n"
+                f"with open({str(called)!r}, 'w', encoding='utf-8') as fh:\n"
+                "    fh.write('called')\n",
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+            old_run = ctl.run_nxcli
+            old_nxcli = ctl.NXCLI
+            ctl.run_nxcli = lambda args, timeout: (0, "NetExtender is disconnected.\n", "")
+            ctl.NXCLI = str(binary)
+            try:
+                result = ctl.cancel_pending_login()
+            finally:
+                ctl.run_nxcli = old_run
+                ctl.NXCLI = old_nxcli
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["message"], "No pending login")
+            self.assertFalse(called.exists())
+
+    def test_cancel_pending_login_fails_when_nxcli_missing(self):
+        old_binary = ctl.nxcli_binary
+        old_run = ctl.run_nxcli
+        ctl.nxcli_binary = lambda: None
+        ctl.run_nxcli = lambda args, timeout: (127, "", "nxcli is not installed")
         try:
             result = ctl.cancel_pending_login()
         finally:
-            ctl.pending_login = old_pending
-            ctl.NXCLI = old_nxcli
-        self.assertTrue(result["ok"])
-        self.assertEqual(result["message"], "No pending login")
+            ctl.nxcli_binary = old_binary
+            ctl.run_nxcli = old_run
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["message"], "nxcli is not installed")
+
+    def test_cancel_pending_login_fails_when_precheck_status_unavailable(self):
+        cases = [
+            ((124, "", "timed out"), "Status error"),
+            ((1, "", ""), "Status error"),
+            ((0, "", ""), "Status error"),
+            ((0, "unexpected output\n", ""), "Status error"),
+            ((0, "Error: not connected to daemon\n", ""), "Status error"),
+            ((1, "Connect to NX service failed\n", ""), "NetExtender service is not reachable"),
+            ((1, "Failed to set terminal\n", ""), "nxcli needs a terminal"),
+            ((1, "", "nxcli output was too large"), "nxcli output was too large"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            called = Path(tmp) / "called"
+            binary = Path(tmp) / "nxcli"
+            binary.write_text(
+                "#!/usr/bin/env python3\n"
+                f"with open({str(called)!r}, 'w', encoding='utf-8') as fh:\n"
+                "    fh.write('called')\n",
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+            old_run = ctl.run_nxcli
+            old_nxcli = ctl.NXCLI
+            ctl.NXCLI = str(binary)
+            try:
+                for probe, expected in cases:
+                    ctl.run_nxcli = lambda args, timeout, response=probe: response
+                    result = ctl.cancel_pending_login()
+                    self.assertFalse(result["ok"], (probe, result))
+                    self.assertEqual(result["message"], expected, (probe, result))
+            finally:
+                ctl.run_nxcli = old_run
+                ctl.NXCLI = old_nxcli
+            self.assertFalse(called.exists())
+
+    def test_cancel_pending_login_fails_when_postcheck_status_unavailable(self):
+        post_cases = [
+            (124, "", "timed out"),
+            (1, "", ""),
+            (0, "", ""),
+            (0, "unexpected status banner\n", ""),
+            (1, "Connect to NX service failed\n", ""),
+            (0, json.dumps({"state": "unknown"}), ""),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "nxcli"
+            binary.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n", encoding="utf-8")
+            binary.chmod(0o755)
+            old_run = ctl.run_nxcli
+            old_nxcli = ctl.NXCLI
+            ctl.NXCLI = str(binary)
+            try:
+                for post_response in post_cases:
+                    responses = iter([(0, "StateLogging\n", ""), post_response])
+                    ctl.run_nxcli = lambda args, timeout, seq=responses: next(seq)
+                    result = ctl.cancel_pending_login()
+                    self.assertFalse(result["ok"], (post_response, result))
+                    self.assertEqual(
+                        result["message"],
+                        "Could not verify that the pending login ended",
+                        (post_response, result),
+                    )
+            finally:
+                ctl.run_nxcli = old_run
+                ctl.NXCLI = old_nxcli
 
     def test_cancel_pending_login_reports_failure_if_still_pending(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "nxcli"
             binary.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n", encoding="utf-8")
             binary.chmod(0o755)
-            old_pending = ctl.pending_login
+            old_run = ctl.run_nxcli
             old_nxcli = ctl.NXCLI
-            ctl.pending_login = lambda: True
+            ctl.run_nxcli = lambda args, timeout: (0, "StateLogging\n", "")
             ctl.NXCLI = str(binary)
             try:
                 result = ctl.cancel_pending_login()
             finally:
-                ctl.pending_login = old_pending
+                ctl.run_nxcli = old_run
                 ctl.NXCLI = old_nxcli
             self.assertFalse(result["ok"])
             self.assertEqual(result["message"], "Could not cancel the pending login")
+
+    def test_classify_login_status_distinguishes_pending_clear_and_unknown(self):
+        self.assertEqual(ctl.classify_login_status(0, "StateLogging\n", "")[0], "pending")
+        self.assertEqual(ctl.classify_login_status(0, "NeedTOTP\n", "")[0], "pending")
+        self.assertEqual(ctl.classify_login_status(124, "StateLogging\n", "timed out")[0], "pending")
+        self.assertEqual(ctl.classify_login_status(0, json.dumps({"connected": False, "state": "StateLogging"}), "")[0], "pending")
+        self.assertEqual(ctl.classify_login_status(0, json.dumps({"connected": False, "state": "connecting"}), "")[0], "pending")
+
+        self.assertEqual(ctl.classify_login_status(0, "NetExtender is disconnected.\n", "")[0], "clear")
+        self.assertEqual(ctl.classify_login_status(0, "Disconnected\n", "")[0], "clear")
+        self.assertEqual(ctl.classify_login_status(0, "StateDisconnected\n", "")[0], "clear")
+        self.assertEqual(
+            ctl.classify_login_status(
+                0,
+                "NetExtender has been connected.\n  Server : failover.example.invalid\n",
+                "",
+            )[0],
+            "clear",
+        )
+        self.assertEqual(ctl.classify_login_status(0, json.dumps({"status": "disconnected"}), "")[0], "clear")
+        self.assertEqual(ctl.classify_login_status(0, json.dumps({"status": "connected", "ipv4": "10.8.0.12"}), "")[0], "clear")
+
+        self.assertEqual(ctl.classify_login_status(124, "", "timed out")[0], "unknown")
+        self.assertEqual(ctl.classify_login_status(127, "", "nxcli is not installed")[0], "unknown")
+        self.assertEqual(ctl.classify_login_status(1, "Disconnected\n", "")[0], "unknown")
+        self.assertEqual(ctl.classify_login_status(0, "", "")[0], "unknown")
+        self.assertEqual(ctl.classify_login_status(0, "Error: not connected to daemon\n", "")[0], "unknown")
+        self.assertEqual(ctl.classify_login_status(0, "Connecting...\n", "")[0], "unknown")
+        self.assertEqual(ctl.classify_login_status(0, json.dumps({}), "")[0], "unknown")
+        self.assertEqual(ctl.classify_login_status(0, json.dumps({"connected": False, "state": "mystery"}), "")[0], "unknown")
+        self.assertEqual(ctl.classify_login_status(0, json.dumps({"state": "updating"}), "")[0], "unknown")
+        self.assertEqual(ctl.classify_login_status(0, json.dumps({"state": "setup"}), "")[0], "unknown")
 
     def test_snapshot_reports_pending_login(self):
         old_binary = ctl.nxcli_binary
@@ -1529,11 +1655,21 @@ class ReviewFixTest(unittest.TestCase):
         ctl.cli_version = lambda: "10.3.6"
         try:
             ctl.run_nxcli = lambda args, timeout: (0, "StateLogging\n", "")
-            self.assertTrue(ctl.snapshot()["pendingLogin"])
+            snap = ctl.snapshot()
+            self.assertTrue(snap["pendingLogin"])
+            self.assertEqual(snap["loginStatus"], "pending")
             ctl.run_nxcli = lambda args, timeout: (0, "NeedTOTP\n", "")
-            self.assertTrue(ctl.snapshot()["pendingLogin"])
+            snap = ctl.snapshot()
+            self.assertTrue(snap["pendingLogin"])
+            self.assertEqual(snap["loginStatus"], "pending")
             ctl.run_nxcli = lambda args, timeout: (0, "Disconnected\n", "")
-            self.assertFalse(ctl.snapshot()["pendingLogin"])
+            snap = ctl.snapshot()
+            self.assertFalse(snap["pendingLogin"])
+            self.assertEqual(snap["loginStatus"], "clear")
+            ctl.run_nxcli = lambda args, timeout: (124, "", "timed out")
+            snap = ctl.snapshot()
+            self.assertFalse(snap["pendingLogin"])
+            self.assertEqual(snap["loginStatus"], "unknown")
         finally:
             ctl.nxcli_binary = old_binary
             ctl.service_active = old_service
@@ -1541,6 +1677,16 @@ class ReviewFixTest(unittest.TestCase):
             ctl.tunnel_up = old_tunnel
             ctl.load_profiles = old_profiles
             ctl.cli_version = old_version
+
+    def test_cancel_verify_error_key_and_i18n_parity(self):
+        model = (ROOT / "Model.js").read_text(encoding="utf-8")
+        service = (ROOT / "Service.qml").read_text(encoding="utf-8")
+        english = json.loads((ROOT / "i18n" / "en.json").read_text(encoding="utf-8"))
+        italian = json.loads((ROOT / "i18n" / "it.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(english.keys()), set(italian.keys()))
+        self.assertIn('"Could not verify that the pending login ended": "error.cancelPendingLoginVerify"', model)
+        self.assertIn("error.cancelPendingLoginVerify", english)
+        self.assertIn('parsed.loginStatus === "clear"', service)
 
 
 if __name__ == "__main__":

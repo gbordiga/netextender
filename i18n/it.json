@@ -135,6 +135,7 @@
   "error.pendingOtp": "NetExtender sta ancora aspettando il codice di verifica.",
   "error.loginInProgress": "Un altro accesso NetExtender è già in corso.",
   "error.cancelPendingLogin": "Non è stato possibile annullare il login in corso.",
+  "error.cancelPendingLoginVerify": "Non è stato possibile verificare che il login in corso sia terminato.",
   "error.loginTimeout": "L'accesso è scaduto.",
   "error.loginCanceled": "Accesso annullato.",
   "error.loginAnswer": "La risposta di accesso contiene caratteri non supportati.",

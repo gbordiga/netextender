@@ -64,6 +64,7 @@ function errorKey(message) {
     "NetExtender is still waiting for the verification code": "error.pendingOtp",
     "Another NetExtender login is already in progress": "error.loginInProgress",
     "Could not cancel the pending login": "error.cancelPendingLogin",
+    "Could not verify that the pending login ended": "error.cancelPendingLoginVerify",
     "Login timed out": "error.loginTimeout",
     "Login canceled": "error.loginCanceled",
     "Login answer contains unsupported characters": "error.loginAnswer",

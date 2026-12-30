@@ -140,7 +140,9 @@ Item {
     installed = parsed.installed === true
     service = parsed.service === true
     connected = parsed.connected === true
-    pendingLogin = parsed.pendingLogin === true
+    if (!installed || !service || connected || parsed.loginStatus === "clear") pendingLogin = false
+    else if (parsed.pendingLogin === true || parsed.loginStatus === "pending") pendingLogin = true
+    else if (parsed.loginStatus === undefined && parsed.ok === true) pendingLogin = false
     cliVersion = Model.plainText(parsed.cliVersion, 32)
     cliVersionMismatch = parsed.cliVersionMismatch === true
     if (_desired !== -1 && connected === (_desired === 1)) {

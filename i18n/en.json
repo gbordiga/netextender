@@ -135,6 +135,7 @@
   "error.pendingOtp": "NetExtender is still waiting for the verification code.",
   "error.loginInProgress": "Another NetExtender login is already in progress.",
   "error.cancelPendingLogin": "Could not cancel the pending login.",
+  "error.cancelPendingLoginVerify": "Could not verify that the pending login ended.",
   "error.loginTimeout": "Sign-in timed out.",
   "error.loginCanceled": "Sign-in canceled.",
   "error.loginAnswer": "That sign-in answer contains unsupported characters.",
