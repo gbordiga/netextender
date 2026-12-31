@@ -93,7 +93,7 @@ def clip(value, limit=MAX_TEXT):
 
 def strip_term(text):
     cleaned = ANSI.sub("", str(text or ""))
-    return cleaned.replace("\r\n", "\n").replace("\r", "\n")
+    return re.sub(r"\r+\n", "\n", cleaned).replace("\r", "\n")
 
 
 def kill_and_reap(pid):
