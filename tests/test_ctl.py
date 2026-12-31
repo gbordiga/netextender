@@ -943,8 +943,13 @@ class ReviewFixTest(unittest.TestCase):
                 "    menu()\n"
                 "    choice = sys.stdin.readline().strip()\n"
                 "    if choice.lower() == 'q':\n"
-                "        path.write_text(json.dumps(data))\n"
-                "        sys.stdout.write('Update settings successfully.\\n')\n"
+                "        sys.stdout.write('New Settings:\\nSave? ([y]es / [n]o): ')\n"
+                "        sys.stdout.flush()\n"
+                "        if sys.stdin.readline().strip().lower().startswith('y'):\n"
+                "            path.write_text(json.dumps(data))\n"
+                "            sys.stdout.write('Update settings successfully.\\n')\n"
+                "        else:\n"
+                "            sys.stdout.write('User canceled\\n')\n"
                 "        sys.stdout.flush()\n"
                 "        break\n"
                 "    if choice == '1':\n"
@@ -960,9 +965,24 @@ class ReviewFixTest(unittest.TestCase):
                 "        sys.stdout.flush()\n"
                 "        data['disableAutoUpgrade'] = sys.stdin.readline().strip().lower().startswith('y')\n"
                 "    elif choice == '4':\n"
-                "        sys.stdout.write('Choose the index of Browser: ')\n"
+                "        sys.stdout.write(\n"
+                "            '| ID | BROWSER |\\n'\n"
+                "            '| 0  | Default Browser |\\n'\n"
+                "            '| 1  | Firefox |\\n'\n"
+                "            '| 2  | Google Chrome |\\n'\n"
+                "            '| 3  | Brave |\\n'\n"
+                "            '| 4  | Microsoft Edge |\\n'\n"
+                "            '| 5  | Opera |\\n'\n"
+                "            'Choose the index of Browser: '\n"
+                "        )\n"
                 "        sys.stdout.flush()\n"
-                "        data['useBrowser'] = sys.stdin.readline().strip()\n"
+                "        mapping = {'0': 'default', '1': 'firefox', '2': 'chrome', '3': 'brave', '4': 'edge', '5': 'opera'}\n"
+                "        idx = sys.stdin.readline().strip()\n"
+                "        if idx not in mapping:\n"
+                "            sys.stdout.write(f\"Invalid browser id '{idx}'\\n\")\n"
+                "            sys.stdout.flush()\n"
+                "            raise SystemExit(1)\n"
+                "        data['useBrowser'] = mapping[idx]\n"
                 "    else:\n"
                 "        sys.stdout.write('Error: Unexpected value\\n')\n"
                 "        sys.stdout.flush()\n"
@@ -2464,6 +2484,148 @@ class EdgeCaseTest(unittest.TestCase):
         self.assertIsNotNone(prompt)
         self.assertEqual(prompt["kind"], "choice")
         self.assertEqual([c["id"] for c in prompt["choices"]], ["Y", "N"])
+
+    def test_browser_choice_id_maps_names_aliases_and_rejects_unknown(self):
+        table = (
+            "+----+-----------------+\n"
+            "| ID | BROWSER         |\n"
+            "+----+-----------------+\n"
+            "| 0  | Default Browser |\n"
+            "| 1  | Firefox         |\n"
+            "| 2  | Google Chrome   |\n"
+            "| 3  | Brave           |\n"
+            "| 4  | Microsoft Edge  |\n"
+            "| 5  | Opera           |\n"
+            "+----+-----------------+\n"
+            "Choose the index of Browser: "
+        )
+        self.assertEqual(ctl.browser_choice_id(table, "default"), "0")
+        self.assertEqual(ctl.browser_choice_id(table, "firefox"), "1")
+        self.assertEqual(ctl.browser_choice_id(table, "chrome"), "2")
+        self.assertEqual(ctl.browser_choice_id(table, "Google Chrome"), "2")
+        self.assertEqual(ctl.browser_choice_id(table, "brave"), "3")
+        self.assertEqual(ctl.browser_choice_id(table, "edge"), "4")
+        self.assertEqual(ctl.browser_choice_id(table, "opera"), "5")
+        self.assertEqual(ctl.browser_choice_id(table, "2"), "2")
+        self.assertIsNone(ctl.browser_choice_id(table, "9"))
+        self.assertIsNone(ctl.browser_choice_id(table, "safari"))
+
+    def test_edit_clear_domain_uses_dynamic_domain_menu_index(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "nxcli"
+            binary.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "sys.stdout.write('What field do you want to edit?\\n[1]Name [2]Server [3]Domain [4]Protocol [S]Show Connection [Q]Quit and Save: ')\n"
+                "sys.stdout.flush()\n"
+                "if sys.stdin.readline().strip() != '3':\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write('| 0 | Choose During Login | |\\n| 1 | CORP | local |\\nPlease select a domain(id) to login: ')\n"
+                "sys.stdout.flush()\n"
+                "if sys.stdin.readline().strip() != '0':\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write('What field do you want to edit?\\n[1]Name [2]Server [3]Domain [4]Protocol [Q]Quit and Save: ')\n"
+                "sys.stdout.flush()\n"
+                "if sys.stdin.readline().strip().lower() != 'q':\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write('Is that OK? [y]es [n]o [e]xit: ')\n"
+                "sys.stdout.flush()\n"
+                "if sys.stdin.readline().strip().lower() != 'y':\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write('Update a connection that id = 1\\n')\n"
+                "sys.stdout.flush()\n",
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+            old_nxcli = ctl.NXCLI
+            ctl.NXCLI = str(binary)
+            try:
+                res = ctl.run_nxcli_add(
+                    ["connection", "edit", "office"],
+                    "",
+                    timeout=5,
+                    name="office",
+                    server="vpn.example.test",
+                    existed=True,
+                    clear_domain=True,
+                )
+            finally:
+                ctl.NXCLI = old_nxcli
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["message"], "Connection updated")
+
+    def test_save_proxy_fails_when_nxcli_skips_password_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "nxcli"
+            binary.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "sys.stdout.write('Proxy setting updated.\\n')\n"
+                "sys.stdout.flush()\n",
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+            old_nxcli = ctl.NXCLI
+            old_connected = ctl.session_connected
+            ctl.NXCLI = str(binary)
+            ctl.session_connected = lambda: False
+            try:
+                res = ctl.save_proxy({
+                    "enabled": True,
+                    "server": "127.0.0.1:8080",
+                    "username": "ada",
+                    "password": "secret",
+                    "bypass": "",
+                })
+                bad = ctl.save_proxy({
+                    "enabled": True,
+                    "server": "999.0.0.1:8080",
+                    "username": "ada",
+                    "password": "",
+                    "bypass": "",
+                })
+            finally:
+                ctl.NXCLI = old_nxcli
+                ctl.session_connected = old_connected
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["message"], "nxcli did not prompt for the proxy password")
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["message"], "Enter a proxy server as host:port")
+
+    def test_save_proxy_succeeds_when_nxcli_prompts_for_password(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "nxcli"
+            binary.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "sys.stdout.write('Input password: ')\n"
+                "sys.stdout.flush()\n"
+                "pw = sys.stdin.readline().strip()\n"
+                "if pw != 'secret':\n"
+                "    sys.stdout.write('Error: invalid password\\n')\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write('Proxy setting updated.\\n')\n"
+                "sys.stdout.flush()\n",
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+            old_nxcli = ctl.NXCLI
+            old_connected = ctl.session_connected
+            ctl.NXCLI = str(binary)
+            ctl.session_connected = lambda: False
+            try:
+                res = ctl.save_proxy({
+                    "enabled": True,
+                    "server": "127.0.0.1:8080",
+                    "username": "ada",
+                    "password": "secret",
+                    "bypass": "",
+                })
+            finally:
+                ctl.NXCLI = old_nxcli
+                ctl.session_connected = old_connected
+        self.assertTrue(res["ok"], res)
+        self.assertNotIn("secret", res["message"])
 
 
 if __name__ == "__main__":
