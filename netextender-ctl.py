@@ -2164,6 +2164,7 @@ def classify_prompt(text):
     add("select a client certificate id", "cert")
     add("please select a domain", "domainChoice")
     add("select otp method", "choice")
+    add("change now?", "choice")
     add("do you want to proceed", "choice")
     add("is that ok", "choice")
     if not candidates:
