@@ -1565,6 +1565,50 @@ def save_settings(payload):
     return drive_settings(wanted)
 
 
+BROWSER_ALIASES = {
+    "default": ("default", "default browser"),
+    "default browser": ("default", "default browser"),
+    "firefox": ("firefox",),
+    "chrome": ("google chrome", "chrome"),
+    "google chrome": ("google chrome", "chrome"),
+    "brave": ("brave",),
+    "edge": ("microsoft edge", "edge"),
+    "microsoft edge": ("microsoft edge", "edge"),
+    "opera": ("opera",),
+}
+
+
+def parse_browser_choices(text):
+    choices = []
+    seen = set()
+    for line in (text or "").splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        if len(cells) < 2 or not cells[0].isdigit() or cells[0] in seen:
+            continue
+        seen.add(cells[0])
+        choices.append({"id": cells[0], "name": cells[1]})
+    return choices
+
+
+def browser_choice_id(table_text, wanted):
+    target = str(wanted or "").strip().lower()
+    if not target:
+        return None
+    choices = parse_browser_choices(table_text)
+    if target.isdigit():
+        for choice in choices:
+            if choice["id"] == target:
+                return choice["id"]
+        return target if not choices else None
+    names = BROWSER_ALIASES.get(target, (target,))
+    for choice in choices:
+        if choice["name"].lower() in names:
+            return choice["id"]
+    return None
+
+
 def drive_settings(wanted):
     binary = NXCLI if os.path.isfile(NXCLI) else shutil.which("nxcli")
     if not binary:
@@ -1623,19 +1667,25 @@ def drive_settings(wanted):
                     reply, key = "4\n", "menu"
                 else:
                     reply, key = "Q\n", "quit"
-            elif "mtu value" in lower and "mtu" not in answered:
+            elif "set the mtu value" in lower and "mtu" not in answered:
                 reply, key = f"{wanted['mtu']}\n", "mtu"
-            elif "force tls" in lower and "tls" not in answered:
+            elif "force tls 1.2 only?" in lower and "tls" not in answered:
                 reply, key = ("Y\n" if wanted["forceTls12Only"] else "N\n"), "tls"
-            elif "auto upgrade" in lower and "upgrade" not in answered:
+            elif "disable auto upgrade?" in lower and "upgrade" not in answered:
                 reply, key = ("Y\n" if wanted["disableAutoUpgrade"] else "N\n"), "upgrade"
-            elif "browser" in lower and "browser" not in answered and "index of property" not in lower[-80:]:
-                reply, key = f"{wanted['browser']}\n", "browser"
+            elif "choose the index of browser:" in lower and "browser" not in answered:
+                browser_id = browser_choice_id(fresh, wanted["browser"])
+                if browser_id is None:
+                    kill_and_reap(pid)
+                    return {"ok": False, "message": "Browser name contains unsupported characters"}
+                reply, key = f"{browser_id}\n", "browser"
+            elif "save?" in lower and "quit" in answered and "save" not in answered:
+                reply, key = "y\n", "save"
             if reply is not None:
                 os.write(fd, reply.encode("utf-8"))
                 answered.add(key)
                 answered_at = len(text)
-                if key != "menu":
+                if key not in ("menu", "quit", "save"):
                     answered.discard("menu")
                     if key == "mtu":
                         applied["mtu"] = wanted["mtu"]
