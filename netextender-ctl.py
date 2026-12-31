@@ -1141,7 +1141,8 @@ def run_nxcli_add(
                 os.write(fd, b"Y\n")
                 answered_save = True
             elif (not cleared_domain_step) and "what field do you want to edit" in lower:
-                os.write(fd, b"4\n")
+                domain_opt = re.search(r"\[(\d+)\]\s*domain\b", lower)
+                os.write(fd, f"{domain_opt.group(1) if domain_opt else '4'}\n".encode("utf-8"))
                 cleared_domain_step = True
                 menu_at = len(lower)
             elif cleared_domain_step and (not answered_edit_menu) and "what field do you want to edit" in recent:
