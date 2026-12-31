@@ -2020,5 +2020,451 @@ class ReviewFixTest(unittest.TestCase):
         self.assertIn('"Canceled": "error.canceled"', model)
 
 
+class EdgeCaseTest(unittest.TestCase):
+    def test_add_connection_rejects_existing_name_without_calling_nxcli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile_file = Path(tmp) / "profile.json"
+            profile_file.write_text(json.dumps({
+                "profiles": [{
+                    "name": "office",
+                    "server": "vpn.example.test:443",
+                    "username": "ada",
+                    "domain": "CORP",
+                    "protocol": "Auto",
+                }]
+            }), encoding="utf-8")
+            called = []
+            old_profile_file = ctl.PROFILE_FILE
+            old_pending = ctl.pending_login
+            old_run_add = ctl.run_nxcli_add
+            old_save_pw = ctl.save_connection_password
+            ctl.PROFILE_FILE = profile_file
+            ctl.pending_login = lambda: False
+            ctl.run_nxcli_add = lambda *a, **kw: called.append((a, kw)) or {"ok": True, "message": "Connection added"}
+            ctl.save_connection_password = lambda *a, **kw: called.append(("pw", a)) or ""
+            try:
+                exact = ctl.add_connection({
+                    "name": "office",
+                    "server": "vpn2.example.test",
+                    "username": "bob",
+                    "domain": "",
+                    "protocol": "Auto",
+                    "password": "secret",
+                })
+                diff_case = ctl.add_connection({
+                    "name": "OFFICE",
+                    "server": "vpn2.example.test",
+                    "username": "bob",
+                    "domain": "",
+                    "protocol": "Auto",
+                    "password": "",
+                })
+            finally:
+                ctl.PROFILE_FILE = old_profile_file
+                ctl.pending_login = old_pending
+                ctl.run_nxcli_add = old_run_add
+                ctl.save_connection_password = old_save_pw
+        self.assertFalse(exact["ok"])
+        self.assertEqual(exact["message"], "That connection name already exists")
+        # nxcli connection names are case-sensitive, so OFFICE is allowed through.
+        self.assertTrue(diff_case["ok"])
+        self.assertEqual([c[0] for c in called if c[0] != "pw"], [
+            (["connection", "add", "OFFICE", "-s", "vpn2.example.test", "-v", "Auto", "-u", "bob"], "", ctl.ADD_TIMEOUT)
+        ])
+
+    def test_run_nxcli_add_aborts_immediately_on_duplicate_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "nxcli"
+            binary.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys, time\n"
+                "sys.stdout.write(\"Connection name 'office' duplicated.\\nPlease input a new connection name: \")\n"
+                "sys.stdout.flush()\n"
+                "time.sleep(10)\n",
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+            old_nxcli = ctl.NXCLI
+            ctl.NXCLI = str(binary)
+            try:
+                started = __import__("time").monotonic()
+                result = ctl.run_nxcli_add(
+                    ["connection", "add", "office", "-s", "vpn.example.test", "-v", "Auto"],
+                    "",
+                    timeout=8,
+                    name="office",
+                    server="vpn.example.test",
+                    existed=False,
+                    interactive=False,
+                )
+                elapsed = __import__("time").monotonic() - started
+            finally:
+                ctl.NXCLI = old_nxcli
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["message"], "That connection name already exists")
+        self.assertLess(elapsed, 3.0)
+
+    def test_finish_add_duplicate_and_invalid_domain_and_update_guard(self):
+        dup = ctl.finish_add("Connection name 'office' duplicated.", "office", "vpn.example.test", False, 0)
+        self.assertFalse(dup["ok"])
+        self.assertEqual(dup["message"], "That connection name already exists")
+
+        dup_prompt = ctl.finish_add("Please input a new connection name:", "office", "vpn.example.test", False, 0)
+        self.assertFalse(dup_prompt["ok"])
+        self.assertEqual(dup_prompt["message"], "That connection name already exists")
+
+        bad_domain = ctl.finish_add("Invalid domain name.", "office", "vpn.example.test", False, 0)
+        self.assertFalse(bad_domain["ok"])
+        self.assertEqual(bad_domain["message"], "Domain contains unsupported characters")
+
+        old_profile_saved = ctl.profile_saved
+        ctl.profile_saved = lambda _name: False
+        try:
+            unexpected_update = ctl.finish_add("Update a connection that id = 1", "office", "vpn.example.test", False, 0)
+            valid_update = ctl.finish_add("Update a connection that id = 1", "office", "vpn.example.test", True, 0)
+        finally:
+            ctl.profile_saved = old_profile_saved
+        self.assertFalse(unexpected_update["ok"])
+        self.assertTrue(valid_update["ok"])
+        self.assertEqual(valid_update["message"], "Connection updated")
+
+    def test_run_nxcli_add_handles_domain_prompt_variants(self):
+        for prompt_text in ("Input Domain: ", "Input domain name: ", "Please input domain name: "):
+            with self.subTest(prompt=prompt_text):
+                with tempfile.TemporaryDirectory() as tmp:
+                    binary = Path(tmp) / "nxcli"
+                    binary.write_text(
+                        "#!/usr/bin/env python3\n"
+                        "import sys\n"
+                        f"sys.stdout.write({prompt_text!r})\n"
+                        "sys.stdout.flush()\n"
+                        "if sys.stdin.readline().strip() == 'CORP':\n"
+                        "    sys.stdout.write('Connection office is added.\\n')\n"
+                        "else:\n"
+                        "    sys.stdout.write('Invalid domain name.\\n')\n"
+                        "sys.stdout.flush()\n",
+                        encoding="utf-8",
+                    )
+                    binary.chmod(0o755)
+                    old_nxcli = ctl.NXCLI
+                    ctl.NXCLI = str(binary)
+                    try:
+                        res = ctl.run_nxcli_add(
+                            ["connection", "add", "office", "-s", "vpn.example.test", "-v", "Auto"],
+                            "CORP",
+                            timeout=5,
+                            name="office",
+                            server="vpn.example.test",
+                        )
+                    finally:
+                        ctl.NXCLI = old_nxcli
+                self.assertTrue(res["ok"], res)
+
+    def test_run_nxcli_add_handles_chunked_ansi_cert_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "nxcli"
+            binary.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys, time\n"
+                "sys.stdout.write('\\x1b[33mServer certificate issue: self signed\\x1b[0m\\r\\nDo you want to proceed? (T:Trust')\n"
+                "sys.stdout.flush()\n"
+                "time.sleep(0.15)\n"
+                "sys.stdout.write(', V:View Certificate, Q:Quit)')\n"
+                "sys.stdout.flush()\n"
+                "if sys.stdin.readline().strip().upper() != 'V':\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write(\n"
+                "    'Certificate:\\r\\n'\n"
+                "    '    Subject: CN=vpn.example.test\\r\\n'\n"
+                "    '    Not After : 2027-01-01 00:00:00 +0000 UTC\\r\\n'\n"
+                "    '    Fingerprint:\\r\\n'\n"
+                "    '        SHA256: 0c:56:18:99:b3:b1:7a:a3:bd:5f:\\r\\n'\n"
+                "    '        \\ta5:53:2a:e0:3c:93:6f:c5:30:f2:\\r\\n'\n"
+                "    '        \\tc9:52:4b:ad:f8:79:f3:01:d3:d5:f1:fa\\r\\n'\n"
+                "    'Do you want to proceed? (T:Trust, V:View Certificate, Q:Quit)'\n"
+                ")\n"
+                "sys.stdout.flush()\n"
+                "if sys.stdin.readline().strip().upper() != 'T':\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write('Connection office is added.\\r\\n')\n"
+                "sys.stdout.flush()\n",
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+            helper = ROOT / "netextender-ctl.py"
+            source = helper.read_text(encoding="utf-8").replace(
+                'NXCLI = "/opt/netextender/nxcli"',
+                f'NXCLI = "{binary}"',
+            ).replace(
+                'def pending_login():\n    return login_status()[0] == "pending"',
+                "def pending_login():\n    return False",
+            ).replace(
+                "if profile_saved(cleaned[\"name\"]):",
+                "if False:",
+            )
+            fake_helper = Path(tmp) / "helper.py"
+            fake_helper.write_text(source, encoding="utf-8")
+            proc = __import__("subprocess").Popen(
+                ["python3", "-I", str(fake_helper), "add-session"],
+                stdin=__import__("subprocess").PIPE,
+                stdout=__import__("subprocess").PIPE,
+                stderr=__import__("subprocess").PIPE,
+                text=True,
+            )
+            events = []
+            try:
+                proc.stdin.write(json.dumps({
+                    "name": "office",
+                    "server": "vpn.example.test",
+                    "username": "ada",
+                    "domain": "",
+                    "protocol": "Auto",
+                    "password": "",
+                }) + "\n")
+                proc.stdin.flush()
+                while True:
+                    line = proc.stdout.readline()
+                    if not line:
+                        break
+                    ev = json.loads(line)
+                    events.append(ev)
+                    if ev.get("event") == "prompt":
+                        self.assertEqual([c["id"] for c in ev["choices"]], ["T", "Q"])
+                        self.assertIn("0c:56:18:99:b3:b1:7a:a3:bd:5f:a5:53:2a:e0:3c:93:6f:c5:30:f2:c9:52:4b:ad:f8:79:f3:01:d3:d5:f1:fa", ev["detail"])
+                        proc.stdin.write(json.dumps({"answer": "T"}) + "\n")
+                        proc.stdin.flush()
+                    elif ev.get("event") == "done":
+                        break
+                proc.wait(timeout=5)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream:
+                        stream.close()
+        self.assertEqual([e["event"] for e in events], ["prompt", "done"])
+        self.assertTrue(events[-1]["ok"], events[-1])
+
+    def test_add_session_cancel_and_malformed_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "nxcli"
+            binary.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys, time\n"
+                "sys.stdout.write('Do you want to proceed? (T:Trust, V:View Certificate, Q:Quit)')\n"
+                "sys.stdout.flush()\n"
+                "sys.stdin.readline()\n"
+                "sys.stdout.write(\n"
+                "    'Certificate:\\n'\n"
+                "    '    Subject: CN=vpn.example.test\\n'\n"
+                "    '    Fingerprint:\\n'\n"
+                "    '        SHA256: 0c:56:18:99:b3:b1:7a:a3:bd:5f:a5:53:2a:e0:3c:93:6f:c5:30:f2:c9:52:4b:ad:f8:79:f3:01:d3:d5:f1:fa\\n'\n"
+                "    'Do you want to proceed? (T:Trust, V:View Certificate, Q:Quit)'\n"
+                ")\n"
+                "sys.stdout.flush()\n"
+                "time.sleep(10)\n",
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+            helper = ROOT / "netextender-ctl.py"
+            source = helper.read_text(encoding="utf-8").replace(
+                'NXCLI = "/opt/netextender/nxcli"',
+                f'NXCLI = "{binary}"',
+            ).replace(
+                'def pending_login():\n    return login_status()[0] == "pending"',
+                "def pending_login():\n    return False",
+            ).replace(
+                "if profile_saved(cleaned[\"name\"]):",
+                "if False:",
+            )
+            fake_helper = Path(tmp) / "helper.py"
+            fake_helper.write_text(source, encoding="utf-8")
+
+            bad = __import__("subprocess").run(
+                ["python3", "-I", str(fake_helper), "add-session"],
+                input="{not-json\n",
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            self.assertEqual(bad.returncode, 2)
+            self.assertFalse(json.loads(bad.stdout)["ok"])
+
+            proc = __import__("subprocess").Popen(
+                ["python3", "-I", str(fake_helper), "add-session"],
+                stdin=__import__("subprocess").PIPE,
+                stdout=__import__("subprocess").PIPE,
+                stderr=__import__("subprocess").PIPE,
+                text=True,
+            )
+            events = []
+            try:
+                proc.stdin.write(json.dumps({
+                    "name": "office",
+                    "server": "vpn.example.test",
+                    "username": "ada",
+                    "domain": "",
+                    "protocol": "Auto",
+                    "password": "",
+                }) + "\n")
+                proc.stdin.flush()
+                while True:
+                    line = proc.stdout.readline()
+                    if not line:
+                        break
+                    ev = json.loads(line)
+                    events.append(ev)
+                    if ev.get("event") == "prompt":
+                        proc.stdin.write(json.dumps({"cancel": True}) + "\n")
+                        proc.stdin.flush()
+                    elif ev.get("event") == "done":
+                        break
+                proc.wait(timeout=5)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream:
+                        stream.close()
+        self.assertEqual(events[-1]["message"], "Canceled")
+        self.assertFalse(events[-1]["ok"])
+
+    def test_edit_connection_does_not_mask_duplicate_name_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile_file = Path(tmp) / "profile.json"
+            profile_file.write_text(json.dumps({
+                "profiles": [{
+                    "name": "office",
+                    "server": "vpn.example.test:443",
+                    "username": "ada",
+                    "domain": "CORP",
+                    "protocol": "Auto",
+                }]
+            }), encoding="utf-8")
+            old_profile_file = ctl.PROFILE_FILE
+            old_connected = ctl.session_connected
+            old_pending = ctl.pending_login
+            old_run_add = ctl.run_nxcli_add
+            ctl.PROFILE_FILE = profile_file
+            ctl.session_connected = lambda: False
+            ctl.pending_login = lambda: False
+            ctl.run_nxcli_add = lambda *a, **kw: {"ok": False, "message": "That connection name already exists"}
+            try:
+                res = ctl.edit_connection({
+                    "name": "office",
+                    "server": "vpn.example.test",
+                    "username": "ada",
+                    "domain": "CORP",
+                    "protocol": "Auto",
+                    "password": "",
+                })
+            finally:
+                ctl.PROFILE_FILE = old_profile_file
+                ctl.session_connected = old_connected
+                ctl.pending_login = old_pending
+                ctl.run_nxcli_add = old_run_add
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["message"], "That connection name already exists")
+
+    def test_delete_profile_reports_missing_profile_as_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile_file = Path(tmp) / "profile.json"
+            profile_file.write_text(json.dumps({"profiles": []}), encoding="utf-8")
+            old_profile_file = ctl.PROFILE_FILE
+            old_connected = ctl.session_connected
+            old_pending = ctl.pending_login
+            old_run = ctl.run_nxcli
+            ctl.PROFILE_FILE = profile_file
+            ctl.session_connected = lambda: False
+            ctl.pending_login = lambda: False
+            ctl.run_nxcli = lambda *a, **kw: (0, "No specified profile found.", "")
+            try:
+                missing_from_file = ctl.delete_profile("ghost")
+                ctl.PROFILE_FILE = Path(tmp) / "unreadable.json"
+                missing_from_cli = ctl.delete_profile("ghost")
+            finally:
+                ctl.PROFILE_FILE = old_profile_file
+                ctl.session_connected = old_connected
+                ctl.pending_login = old_pending
+                ctl.run_nxcli = old_run
+        self.assertFalse(missing_from_file["ok"])
+        self.assertEqual(missing_from_file["message"], "That connection does not exist")
+        self.assertFalse(missing_from_cli["ok"])
+
+    def test_validate_add_rejects_boundary_inputs(self):
+        bad_payloads = [
+            {"name": "", "server": "vpn.example.test", "protocol": "Auto"},
+            {"name": "a" * 65, "server": "vpn.example.test", "protocol": "Auto"},
+            {"name": "office", "server": "[::1]:443", "protocol": "Auto"},
+            {"name": "office", "server": "vpn.example.test:0", "protocol": "Auto"},
+            {"name": "office", "server": "vpn.example.test:65536", "protocol": "Auto"},
+            {"name": "office", "server": "vpn.example.test", "protocol": "SSH"},
+            {"name": "office", "server": "999.0.0.1", "protocol": "Auto"},
+        ]
+        for payload in bad_payloads:
+            with self.subTest(payload=payload):
+                cleaned, err = ctl.validate_add(payload)
+                self.assertIsNone(cleaned)
+                self.assertTrue(err)
+        pw, pw_err = ctl.connection_password({"password": "abc\ndef"})
+        self.assertEqual(pw, "")
+        self.assertTrue(pw_err)
+
+    def test_classify_login_status_handles_real_nxcli_state_enum(self):
+        for pending in (
+            '{"state": "StateLogging"}',
+            '{"state": "StateNeedOtp"}',
+            '{"state": "StateNeedSms"}',
+            '{"state": "StateNeedCert"}',
+            '{"state": "StateNeedSamlInfo"}',
+            '{"state": "StateNeedChangePass"}',
+            '{"state": "StateNeedNewPin"}',
+            '{"state": "StateNeedChallenge"}',
+            '{"state": "StateNeedBackupcode"}',
+            '{"state": "StateConnectNotice"}',
+            '{"state": "NEED_CERT_PIN"}',
+            '{"state": "NO_TOTP_BIND"}',
+            '{"state": "RECONNECTING"}',
+        ):
+            with self.subTest(pending=pending):
+                state, _ = ctl.classify_login_status(0, pending, "")
+                self.assertEqual(state, "pending")
+                parsed = ctl.parse_json_status(pending)
+                self.assertIsNotNone(parsed)
+                self.assertFalse(parsed["connected"])
+
+        for clear in (
+            '{"state": "StateLoggingFailed"}',
+            '{"state": "StateConnectingFailed"}',
+            '{"state": "StateOtpFailed"}',
+            '{"state": "CONNECTING_FAILED"}',
+            '{"state": "StatePasswdChanged"}',
+            '{"state": "DISCONNECTING"}',
+            '{"state": "StateDisconnected"}',
+            '{"state": "StateIdle"}',
+        ):
+            with self.subTest(clear=clear):
+                state, _ = ctl.classify_login_status(0, clear, "")
+                self.assertEqual(state, "clear")
+                parsed = ctl.parse_json_status(clear)
+                self.assertIsNotNone(parsed)
+                self.assertFalse(parsed["connected"])
+
+        state_failed_text, _ = ctl.classify_login_status(0, "StateLoggingFailed", "")
+        self.assertNotEqual(state_failed_text, "pending")
+        logon_ok = ctl.parse_json_status('{"state": "StateLogonSuccess"}')
+        self.assertIsNotNone(logon_ok)
+        self.assertTrue(logon_ok["connected"])
+        self.assertEqual(ctl.classify_login_status(0, '{"state": "StateLogonSuccess"}', "")[0], "clear")
+
+    def test_expired_password_change_now_prompt_is_choice(self):
+        prompt = ctl.classify_prompt("You must change your password before logging in. Change now? (Y:Yes, N: No)")
+        self.assertIsNotNone(prompt)
+        self.assertEqual(prompt["kind"], "choice")
+        self.assertEqual([c["id"] for c in prompt["choices"]], ["Y", "N"])
+
+
 if __name__ == "__main__":
     unittest.main()
