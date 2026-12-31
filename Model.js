@@ -110,6 +110,7 @@ function errorKey(message) {
     "Disconnect failed": "error.disconnect",
     "Could not disable the proxy": "error.proxyDisable",
     "Could not save the proxy": "error.proxySave",
+    "nxcli did not prompt for the proxy password": "error.proxyPasswordPrompt",
     "Could not remove the certificate": "error.certRemove",
     "Saving settings timed out": "error.settingsTimeout",
     "Could not create the log export folder": "error.logFolder",

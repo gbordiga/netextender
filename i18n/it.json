@@ -184,6 +184,7 @@
   "error.disconnect": "Non è stato possibile disconnettere NetExtender.",
   "error.proxyDisable": "Non è stato possibile disattivare il proxy.",
   "error.proxySave": "Non è stato possibile salvare il proxy.",
+  "error.proxyPasswordPrompt": "La password del proxy non è stata salvata perché nxcli non l'ha richiesta in modo interattivo. Impostala direttamente con nxcli se necessaria.",
   "error.certRemove": "Non è stato possibile rimuovere il certificato.",
   "error.settingsTimeout": "Il salvataggio delle impostazioni è scaduto.",
   "error.logFolder": "Non è stato possibile creare la cartella di esportazione dei log.",

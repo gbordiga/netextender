@@ -184,6 +184,7 @@
   "error.disconnect": "Could not disconnect NetExtender.",
   "error.proxyDisable": "Could not disable the proxy.",
   "error.proxySave": "Could not save the proxy.",
+  "error.proxyPasswordPrompt": "The proxy password was not saved because nxcli did not prompt for it interactively. Set the proxy password directly with nxcli if required.",
   "error.certRemove": "Could not remove the certificate.",
   "error.settingsTimeout": "Saving settings timed out.",
   "error.logFolder": "Could not create the log export folder.",

@@ -1734,7 +1734,8 @@ def save_proxy(payload):
     username = str((payload or {}).get("username") or "").strip()
     password = str((payload or {}).get("password") or "")
     bypass = str((payload or {}).get("bypass") or "").strip()
-    if not server or ":" not in server or not SAFE_ANSWER.match(server) or not SAFE_USER.match(username) or not SAFE_ANSWER.match(password) or not SAFE_ANSWER.match(bypass):
+    host, _port = split_server(server)
+    if not server or ":" not in server or not host or not SAFE_ANSWER.match(server) or not SAFE_USER.match(username) or not SAFE_ANSWER.match(password) or not SAFE_ANSWER.match(bypass):
         return {"ok": False, "message": "Enter a proxy server as host:port"}
     args = ["proxy", "enable", "-s", server]
     if username:
@@ -1750,13 +1751,15 @@ def save_proxy(payload):
             password,
             15,
             success_tokens=("proxy", "updated", "enabled"),
+            require_answer=True,
+            unanswered_message="nxcli did not prompt for the proxy password",
         )
     code, output, error = run_nxcli(args, DISCONNECT_TIMEOUT)
     ok = code == 0 and "fail" not in output.lower() and not connected_banner(output)
     return {"ok": ok, "message": clip(output or error or ("Proxy saved" if ok else "Could not save the proxy"), 200)}
 
 
-def drive_nxcli(args, prompt_check, answer, timeout, success_tokens=()):
+def drive_nxcli(args, prompt_check, answer, timeout, success_tokens=(), require_answer=False, unanswered_message=""):
     binary = NXCLI if os.path.isfile(NXCLI) else shutil.which("nxcli")
     if not binary:
         return {"ok": False, "message": "nxcli is not installed"}
@@ -1810,6 +1813,8 @@ def drive_nxcli(args, prompt_check, answer, timeout, success_tokens=()):
     text = redact_secret(strip_term(bytes(output[:MAX_OUTPUT]).decode("utf-8", "replace")), answer)
     lower = text.lower()
     ok = "fail" not in lower and "invalid" not in lower and "error" not in lower
+    if require_answer and not answered:
+        return {"ok": False, "message": unanswered_message or "Command failed"}
     if success_tokens and not any(token in lower for token in success_tokens):
         ok = ok and answered
     return {"ok": ok, "message": clip(text or ("Done" if ok else "Command failed"), 200)}
