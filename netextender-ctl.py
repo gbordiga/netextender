@@ -1443,11 +1443,15 @@ def delete_profile(name):
         return {"ok": False, "message": "Disconnect NetExtender before changing a connection"}
     if pending_login():
         return {"ok": False, "message": "Another NetExtender login is already in progress"}
+    profiles = load_profiles_from_file(PROFILE_FILE)
+    if profiles is not None and not any(item.get("name") == name for item in profiles):
+        return {"ok": False, "message": "That connection does not exist"}
     identity = profile_identity(name)
     code, output, error = run_nxcli(["connection", "del", name], DISCONNECT_TIMEOUT)
     if connected_banner(output) and profile_saved(name):
         return {"ok": False, "message": "Disconnect NetExtender before changing a connection"}
-    ok = not profile_saved(name)
+    lower = (output or "").lower()
+    ok = (not profile_saved(name)) and "no specified profile found" not in lower and "cannot find" not in lower
     if ok:
         clear_password(*identity)
     return {"ok": ok, "message": clip(output or error or ("Connection deleted" if ok else "Could not delete the connection"), 200)}
