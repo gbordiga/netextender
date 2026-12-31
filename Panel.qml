@@ -62,6 +62,14 @@ Panel {
   readonly property string startServiceCommand: "systemctl enable --now NEService.service"
   readonly property bool showServiceStopped: !preview && nx.statusReady && nx.statusOk && installed && !service && page === "main" && !loginActive
   readonly property var protocolChoices: ["Auto", "WireGuard", "TLS", "DTLS"]
+  readonly property var browserChoices: [
+    { value: "default", label: strings.t("settings.browserDefault") },
+    { value: "firefox", label: "Firefox" },
+    { value: "chrome", label: "Chrome" },
+    { value: "brave", label: "Brave" },
+    { value: "edge", label: "Edge" },
+    { value: "opera", label: "Opera" }
+  ]
   readonly property var manageTargets: ["certs", "settings", "proxy", "logs"]
   readonly property bool settingsHasCursor: cursorActive && focusSection === "settings"
   readonly property bool detailsHasCursor: cursorActive && focusSection === "details"
@@ -368,7 +376,7 @@ Panel {
     settingsMtu = parseInt(String(settings.mtu || 1420), 10) || 1420
     settingsTls = settings.forceTls12Only === true
     settingsUpgrade = settings.disableAutoUpgrade === true
-    settingsBrowser = String(settings.browser || "default")
+    settingsBrowser = normalizeBrowserChoice(settings.browser)
     var proxy = settings.proxy || ({})
     proxyEnabled = proxy.enabled === true
     proxyServer = proxy.server ? (String(proxy.server) + (proxy.port ? (":" + proxy.port) : "")) : ""
@@ -383,7 +391,6 @@ Panel {
       (content.certPathField && content.certPathField.activeFocus)
       || (content.certPasswordField && content.certPasswordField.activeFocus)
       || (content.settingsMtuField && content.settingsMtuField.activeFocus)
-      || (content.settingsBrowserField && content.settingsBrowserField.activeFocus)
       || (content.proxyServerField && content.proxyServerField.activeFocus)
       || (content.proxyUserField && content.proxyUserField.activeFocus)
       || (content.proxyPasswordField && content.proxyPasswordField.activeFocus)
@@ -515,6 +522,24 @@ Panel {
     if (low === "not before") return strings.t("cert.notBefore")
     if (low === "not after") return strings.t("cert.notAfter")
     return Model.plainText(rawKey, 40)
+  }
+
+  function normalizeBrowserChoice(value) {
+    var low = String(value || "").trim().toLowerCase()
+    if (low === "" || low === "default" || low === "default browser" || low === "0") return "default"
+    if (low === "firefox" || low === "1") return "firefox"
+    if (low === "chrome" || low === "google chrome" || low === "2") return "chrome"
+    if (low === "brave" || low === "3") return "brave"
+    if (low === "edge" || low === "microsoft edge" || low === "4") return "edge"
+    if (low === "opera" || low === "5") return "opera"
+    return "default"
+  }
+
+  function isDeclineChoice(choice) {
+    var id = String((choice && choice.id) || "").toLowerCase()
+    var label = String((choice && choice.label) || "").toLowerCase()
+    return id === "q" || id === "d" || id === "e" || id === "n"
+      || label === "quit" || label === "exit" || label === "decline" || label === "no"
   }
 
   function throughputText() {
@@ -820,7 +845,6 @@ Panel {
       property alias certPathField: certPathField
       property alias certPasswordField: certPasswordField
       property alias settingsMtuField: settingsMtuField
-      property alias settingsBrowserField: settingsBrowserField
       property alias proxyServerField: proxyServerField
       property alias proxyUserField: proxyUserField
       property alias proxyPasswordField: proxyPasswordField
@@ -1224,14 +1248,15 @@ Panel {
               spacing: Style.space(6)
               Repeater {
                 model: nx.loginChoices
-                Button {
+                ChoiceRow {
                   required property var modelData
                   required property int index
                   width: parent.width
-                  text: String(modelData.id) + "  " + root.choiceLabel(modelData)
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
+                  keyText: String(modelData.id)
+                  label: root.choiceLabel(modelData)
+                  isDecline: root.isDeclineChoice(modelData)
                   hasCursor: index === root.loginChoiceIndex
+                  onHovered: function(on) { if (on) root.loginChoiceIndex = index }
                   onClicked: nx.answerLogin(String(modelData.id))
                 }
               }
@@ -1330,7 +1355,7 @@ Panel {
               Keys.onEscapePressed: root.dismissForm()
             }
 
-            Row {
+            Flow {
               width: parent.width
               spacing: Style.space(6)
               Repeater {
@@ -1338,6 +1363,7 @@ Panel {
                 Button {
                   required property string modelData
                   text: modelData
+                  bordered: true
                   selected: root.formProtocol === modelData
                   foreground: root.foreground
                   fontFamily: root.fontFamily
@@ -1376,12 +1402,12 @@ Panel {
                 spacing: Style.space(6)
                 Repeater {
                   model: nx.addChoices
-                  Button {
+                  ChoiceRow {
                     required property var modelData
                     width: parent.width
-                    text: String(modelData.id) + "  " + root.choiceLabel(modelData)
-                    foreground: root.foreground
-                    fontFamily: root.fontFamily
+                    keyText: String(modelData.id)
+                    label: root.choiceLabel(modelData)
+                    isDecline: root.isDeclineChoice(modelData)
                     onClicked: nx.answerAdd(String(modelData.id))
                   }
                 }
@@ -1666,18 +1692,23 @@ Panel {
                 onClicked: if (!root.changesLocked) root.settingsUpgrade = !root.settingsUpgrade
               }
               FieldCaption { text: strings.t("settings.browser") }
-              TextField {
-                id: settingsBrowserField
+              Flow {
                 width: parent.width
-                text: root.settingsBrowser
-                placeholderText: strings.t("settings.browser")
-                foreground: root.foreground
-                font.family: root.fontFamily
-                enabled: !root.changesLocked
+                spacing: Style.space(6)
                 opacity: root.changesLocked ? 0.45 : 1
-                onTextChanged: root.settingsBrowser = text
-                onActiveFocusChanged: root.syncManageFocus()
-                Keys.onEscapePressed: root.closePage()
+                Repeater {
+                  model: root.browserChoices
+                  Button {
+                    required property var modelData
+                    text: String(modelData.label)
+                    bordered: true
+                    selected: root.settingsBrowser === String(modelData.value)
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    enabled: !root.changesLocked
+                    onClicked: root.settingsBrowser = String(modelData.value)
+                  }
+                }
               }
               Button {
                 text: nx.managing ? strings.t("form.saving") : strings.t("form.save")
@@ -2031,6 +2062,72 @@ Panel {
       root.manageIndex = manageButton.rowIndex
     }
     onClicked: root.openPage(manageButton.target)
+  }
+
+  component ChoiceRow: BorderSurface {
+    id: choiceRow
+    property string keyText: ""
+    property string label: ""
+    property bool hasCursor: false
+    property bool isDecline: false
+    readonly property bool hot: choiceMouse.containsMouse || choiceRow.hasCursor
+    readonly property color tintColor: choiceRow.isDecline && choiceRow.hot ? root.urgent : root.foreground
+    signal clicked()
+    signal hovered(bool isHovered)
+    width: parent ? parent.width : 0
+    radius: Style.cornerRadius
+    color: choiceRow.hot ? Style.hoverFillFor(choiceRow.tintColor) : Style.normalFillFor(root.foreground)
+    borderSpec: choiceRow.hot
+      ? (choiceRow.isDecline ? Border.flat(root.urgent, Style.normalBorderWidth) : Border.controlSpec("hover-cursor", root.foreground, Commons.Color.accent))
+      : Border.controlSpec("normal", root.foreground, Commons.Color.accent)
+    implicitHeight: Math.max(choiceKeyBadge.implicitHeight, choiceLabelText.implicitHeight) + Style.space(14)
+
+    BorderSurface {
+      id: choiceKeyBadge
+      anchors.left: parent.left
+      anchors.leftMargin: Style.space(8)
+      anchors.verticalCenter: parent.verticalCenter
+      radius: Style.cornerRadius
+      color: choiceRow.hot ? Style.hoverFillFor(choiceRow.tintColor) : "transparent"
+      borderSpec: Border.flat(choiceRow.hot ? choiceRow.tintColor : root.dim, Style.normalBorderWidth)
+      implicitWidth: Math.max(Style.space(26), choiceKeyText.implicitWidth + Style.space(10))
+      implicitHeight: Math.max(Style.space(22), choiceKeyText.implicitHeight + Style.space(6))
+
+      Text {
+        id: choiceKeyText
+        anchors.centerIn: parent
+        textFormat: Text.PlainText
+        text: choiceRow.keyText
+        color: choiceRow.tintColor
+        font.family: root.fontFamily
+        font.pixelSize: root.styleFont.caption
+        font.weight: Font.Medium
+      }
+    }
+
+    Text {
+      id: choiceLabelText
+      anchors.left: choiceKeyBadge.right
+      anchors.leftMargin: Style.space(10)
+      anchors.right: parent.right
+      anchors.rightMargin: Style.space(10)
+      anchors.verticalCenter: parent.verticalCenter
+      textFormat: Text.PlainText
+      text: choiceRow.label
+      color: choiceRow.tintColor
+      font.family: root.fontFamily
+      font.pixelSize: root.styleFont.bodySmall
+      wrapMode: Text.WordWrap
+    }
+
+    MouseArea {
+      id: choiceMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onContainsMouseChanged: choiceRow.hovered(containsMouse)
+      onClicked: choiceRow.clicked()
+    }
   }
 
   component PromptDetailCard: BorderSurface {

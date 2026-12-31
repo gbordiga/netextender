@@ -123,6 +123,7 @@
   "settings.tls": "Use TLS 1.2 only",
   "settings.upgrade": "Disable automatic upgrade",
   "settings.browser": "Browser for SAML",
+  "settings.browserDefault": "Default",
   "proxy.enabled": "Proxy enabled",
   "proxy.server": "Proxy server",
   "proxy.serverHint": "host:port",
