@@ -927,18 +927,18 @@ def add_args(cleaned):
 
 def finish_add(text, name, server, existed, log_at, cert_warning=False, trusted_cert=False):
     lower = (text or "").lower()
+    if "duplicated" in lower or "please input a new connection name" in lower or ("already" in lower and "exist" in lower):
+        return {"ok": False, "message": "That connection name already exists"}
     saved_now = (not existed) and profile_saved(name)
     if "has been connected" in lower and "is added" not in lower and not saved_now:
         return {"ok": False, "message": "Disconnect NetExtender before adding a connection"}
-    if "is added" in lower or "update a connection" in lower or saved_now:
+    if "is added" in lower or (existed and "update a connection" in lower) or saved_now:
         result = {"ok": True, "message": "Connection updated" if existed else "Connection added"}
         if (not trusted_cert) and (cert_warning or certificate_untrusted(text, server, log_since(log_at))):
             result["warning"] = "The server certificate is not verified"
         return result
     if "invalid server address" in lower:
         return {"ok": False, "message": "Invalid server address"}
-    if "already" in lower and "exist" in lower:
-        return {"ok": False, "message": "That connection name already exists"}
     if "please select a domain" in lower:
         return {"ok": False, "message": "The server asked for a domain and the save timed out"}
     if "do you want to proceed" in lower or certificate_untrusted(text, server, log_since(log_at)):
@@ -1061,6 +1061,9 @@ def run_nxcli_add(
             cert_recent = lower[cert_prompt_at:]
             if waiting_cert:
                 pass
+            elif "duplicated" in recent or "please input a new connection name" in recent:
+                kill_and_reap(pid)
+                return {"ok": False, "message": "That connection name already exists"}
             elif (not answered_domain) and "please input domain name" in recent:
                 os.write(fd, (domain + "\n").encode("utf-8"))
                 answered_domain = True
@@ -1171,6 +1174,8 @@ def add_connection(payload, interactive=False):
         return {"ok": False, "message": password_error}
     if pending_login():
         return {"ok": False, "message": "Another NetExtender login is already in progress"}
+    if profile_saved(cleaned["name"]):
+        return {"ok": False, "message": "That connection name already exists"}
     # nxcli ignores -d and then saves an empty domain. The interactive
     # prompt is what actually stores the domain on the profile.
     # Persistent certificate-trust overrides are omitted so TLS verification is
@@ -1182,7 +1187,7 @@ def add_connection(payload, interactive=False):
         ADD_TIMEOUT,
         name=cleaned["name"],
         server=cleaned["server"],
-        existed=profile_saved(cleaned["name"]),
+        existed=False,
         log_at=log_offset(),
         interactive=interactive,
     )
@@ -1486,6 +1491,8 @@ def edit_connection(payload, interactive=False):
         or "cancel edit" in message.lower()
         or "not trusted" in message.lower()
         or "canceled" in message.lower()
+        or "already exists" in message.lower()
+        or "duplicated" in message.lower()
     )
     if updated is None and not failed:
         profiles = load_profiles_from_file() or []
