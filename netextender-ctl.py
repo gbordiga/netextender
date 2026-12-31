@@ -796,7 +796,9 @@ def split_server(value):
         host, port = text.split(":", 1)
     if not port.isdigit() or not (1 <= int(port) <= 65535):
         return "", ""
-    if valid_ipv4(host) or HOSTNAME.match(host or ""):
+    if IPV4.match(host or ""):
+        return (host, port) if valid_ipv4(host) else ("", "")
+    if HOSTNAME.match(host or ""):
         return host, port
     return "", ""
 
