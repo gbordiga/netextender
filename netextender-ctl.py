@@ -63,9 +63,15 @@ DOMAIN_ROW = re.compile(
 
 CONNECTED_KEYS = ("connected", "isconnected")
 STATE_KEYS = ("state", "status", "sessionstate")
-PENDING_STATE_TOKENS = ("logging", "totp", "otp", "mfa", "passcode", "authenticat", "connecting", "pending")
+PENDING_STATE_TOKENS = (
+    "logging", "totp", "otp", "mfa", "passcode", "authenticat", "connecting", "pending",
+    "needauth", "needsms", "needcert", "needsaml", "needepc", "needpda", "needchangepass",
+    "neednewpin", "needsyspin", "neednextpin", "needchallenge", "needbackup", "connectnotice",
+    "canceling", "reconnecting", "needduo",
+)
+FAILED_STATE_TOKENS = ("failed", "passwdchanged", "passwordchanged")
 CLEAR_JSON_STATE_RE = re.compile(
-    r"^(?:state\s*[:_-]?\s*)?(?:disconnected|not\s+connected|connected|idle|down|up|online|offline|logged\s*out|logout|established)$",
+    r"^(?:state\s*[:_-]?\s*)?(?:disconnected|disconnecting|not\s+connected|connected|logon\s*success|idle|down|up|online|offline|logged\s*out|logout|established|logging\s*failed|connecting\s*failed|otp\s*failed|passwd\s*changed|password\s*changed)$",
     re.I,
 )
 STATUS_ERROR_RE = re.compile(
@@ -252,11 +258,14 @@ def parse_json_status(payload):
             connected = flag if connected is None else (connected or flag)
         state = str(first_value(item, STATE_KEYS) or "").lower()
         if state:
-            if any(token in state for token in PENDING_STATE_TOKENS):
+            compact_state = state.replace("_", "").replace(" ", "")
+            if any(token in compact_state for token in FAILED_STATE_TOKENS):
                 connected = False if connected is None else connected
-            elif any(token in state for token in ("disconnect", "idle", "down", "logout")):
+            elif any(token in compact_state for token in ("disconnect", "idle", "down", "logout")):
                 connected = False if connected is None else connected
-            elif any(token in state for token in ("connect", "up", "online", "established")):
+            elif any(token in compact_state for token in PENDING_STATE_TOKENS):
+                connected = False if connected is None else connected
+            elif any(token in compact_state for token in ("connect", "logonsuccess", "up", "online", "established")):
                 connected = True
         name = clip(first_value(item, NAME_KEYS), 64)
         server = clip(first_value(item, SERVER_KEYS), 128)
@@ -1815,12 +1824,14 @@ def _json_login_state(payload):
         state = str(first_value(item, STATE_KEYS) or "").strip().lower()
         if not state:
             continue
-        compact_state = state.replace(" ", "")
-        if "needtotp" in compact_state or "statelogging" in compact_state or any(
-            token in state for token in PENDING_STATE_TOKENS
-        ):
+        compact_state = state.replace("_", "").replace(" ", "")
+        if any(token in compact_state for token in FAILED_STATE_TOKENS):
+            saw_clear = True
+        elif any(token in compact_state for token in ("disconnect", "idle", "down", "logout")):
+            saw_clear = True
+        elif any(token in compact_state for token in PENDING_STATE_TOKENS):
             return "pending"
-        if CLEAR_JSON_STATE_RE.match(state):
+        elif CLEAR_JSON_STATE_RE.match(state):
             saw_clear = True
         else:
             saw_unknown_state = True
@@ -1834,7 +1845,9 @@ def _json_login_state(payload):
 
 
 def status_has_pending_login(raw):
-    compact = (raw or "").lower().replace(" ", "")
+    compact = (raw or "").lower().replace("_", "").replace(" ", "")
+    if "stateloggingfailed" in compact or "stateconnectingfailed" in compact or "stateotpfailed" in compact:
+        return False
     if "needtotp" in compact or "statelogging" in compact:
         return True
     return _json_login_state(raw) == "pending"
