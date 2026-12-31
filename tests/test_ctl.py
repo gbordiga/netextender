@@ -1793,7 +1793,6 @@ class ReviewFixTest(unittest.TestCase):
                     "password": "",
                 }) + "\n")
                 proc.stdin.flush()
-                step = 0
                 deadline = __import__("time").monotonic() + 8
                 while __import__("time").monotonic() < deadline:
                     line = proc.stdout.readline()
@@ -1801,16 +1800,12 @@ class ReviewFixTest(unittest.TestCase):
                         break
                     event = json.loads(line)
                     events.append(event)
-                    if event.get("event") == "prompt" and step == 0:
-                        self.assertIn("Certificate Issue To: vpn.example.test", event.get("detail", ""))
-                        proc.stdin.write(json.dumps({"answer": "V"}) + "\n")
-                        proc.stdin.flush()
-                        step = 1
-                    elif event.get("event") == "prompt" and step == 1:
+                    if event.get("event") == "prompt":
+                        self.assertIn("Server certificate issue: self signed", event.get("detail", ""))
                         self.assertIn("SHA256: 0c:56:18:99", event.get("detail", ""))
+                        self.assertEqual([c["id"] for c in event.get("choices", [])], ["T", "Q"])
                         proc.stdin.write(json.dumps({"answer": "T"}) + "\n")
                         proc.stdin.flush()
-                        step = 2
                     elif event.get("event") == "done":
                         break
                 proc.wait(timeout=5)
@@ -1822,10 +1817,123 @@ class ReviewFixTest(unittest.TestCase):
                     if stream:
                         stream.close()
         self.assertEqual(proc.returncode, 0)
-        self.assertEqual([e["event"] for e in events], ["prompt", "prompt", "done"])
+        self.assertEqual([e["event"] for e in events], ["prompt", "done"])
         self.assertTrue(events[-1]["ok"], events[-1])
         self.assertEqual(events[-1]["message"], "Connection added")
         self.assertNotIn("warning", events[-1])
+
+    def test_detail_has_fingerprint_validates_full_digests(self):
+        self.assertTrue(ctl.detail_has_fingerprint(
+            "SHA256: 0c:56:18:99:b3:b1:7a:a3:bd:5f:a5:53:2a:e0:3c:93:6f:c5:30:f2:c9:52:4b:ad:f8:79:f3:01:d3:d5:f1:fa"
+        ))
+        self.assertTrue(ctl.detail_has_fingerprint(
+            "SHA-1: 34:e9:8e:97:a9:e7:84:9d:a7:a9:02:48:e0:b1:8c:c6:1b:27:b9:f0"
+        ))
+        self.assertFalse(ctl.detail_has_fingerprint("Signature Algorithm: SHA256-RSA"))
+        self.assertFalse(ctl.detail_has_fingerprint("SHA-256: AA:BB:CC"))
+        self.assertFalse(ctl.detail_has_fingerprint("Subject: CN=vpn.example.test"))
+
+    def test_extract_choice_detail_never_truncates_fingerprint_lines(self):
+        long_val = "A" * 115
+        output = (
+            "Server certificate issue: self signed\n"
+            "Certificate:\n"
+            f"    Subject: {long_val}\n"
+            f"    Issuer: {long_val}\n"
+            f"    Serial Number: {long_val}\n"
+            f"    Not Before: {long_val}\n"
+            f"    Not After: {long_val}\n"
+            "    Fingerprint:\n"
+            "        SHA256: 0c:56:18:99:b3:b1:7a:a3:bd:5f:a5:53:2a:e0:3c:93:6f:c5:30:f2:\n"
+            "        \tc9:52:4b:ad:f8:79:f3:01:d3:d5:f1:fa\n"
+            "        SHA1:   34:e9:8e:97:a9:e7:84:9d:a7:a9:02:48:e0:b1:8c:c6:1b:27:b9:f0\n"
+            "Do you want to proceed? (T:Trust, V:View Certificate, Q:Quit)"
+        )
+        prompt = ctl.classify_prompt(output)
+        self.assertTrue(ctl.detail_has_fingerprint(prompt["detail"]))
+        self.assertIn("Server certificate issue: self signed", prompt["detail"])
+        self.assertIn("SHA1: 34:e9:8e:97:a9:e7:84:9d:a7:a9:02:48:e0:b1:8c:c6:1b:27:b9:f0", prompt["detail"])
+
+    def test_add_session_disables_and_rejects_trust_without_fingerprint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "nxcli"
+            binary.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "sys.stdout.write(\n"
+                "    'Server certificate issue: self signed\\n'\n"
+                "    'Certificate Issue To: vpn.example.test\\n'\n"
+                "    'Do you want to proceed? (T:Trust, V:View Certificate, Q:Quit)'\n"
+                ")\n"
+                "sys.stdout.flush()\n"
+                "first = sys.stdin.readline().strip().upper()\n"
+                "if first != 'V':\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write(\n"
+                "    'Certificate:\\n'\n"
+                "    '    Subject: CN=vpn.example.test\\n'\n"
+                "    'Do you want to proceed? (T:Trust, V:View Certificate, Q:Quit)'\n"
+                ")\n"
+                "sys.stdout.flush()\n"
+                "sys.stdin.readline()\n"
+                "sys.stdout.write('Error: Quit\\n')\n"
+                "sys.exit(1)\n",
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+            helper = ROOT / "netextender-ctl.py"
+            source = helper.read_text(encoding="utf-8").replace(
+                'NXCLI = "/opt/netextender/nxcli"',
+                f'NXCLI = "{binary}"',
+            ).replace(
+                'def pending_login():\n    return login_status()[0] == "pending"',
+                "def pending_login():\n    return False",
+            )
+            fake_helper = Path(tmp) / "helper.py"
+            fake_helper.write_text(source, encoding="utf-8")
+            proc = __import__("subprocess").Popen(
+                ["python3", "-I", str(fake_helper), "add-session"],
+                stdin=__import__("subprocess").PIPE,
+                stdout=__import__("subprocess").PIPE,
+                stderr=__import__("subprocess").PIPE,
+                text=True,
+            )
+            events = []
+            try:
+                proc.stdin.write(json.dumps({
+                    "name": "office",
+                    "server": "vpn.example.test",
+                    "username": "ada",
+                    "domain": "CORP",
+                    "protocol": "Auto",
+                    "password": "",
+                }) + "\n")
+                proc.stdin.flush()
+                while True:
+                    line = proc.stdout.readline()
+                    if not line:
+                        break
+                    event = json.loads(line)
+                    events.append(event)
+                    if event.get("event") == "prompt":
+                        choice_ids = [c["id"] for c in event.get("choices", [])]
+                        self.assertNotIn("T", choice_ids)
+                        self.assertIn("Q", choice_ids)
+                        proc.stdin.write(json.dumps({"answer": "T"}) + "\n")
+                        proc.stdin.flush()
+                    elif event.get("event") == "done":
+                        break
+                proc.wait(timeout=5)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream:
+                        stream.close()
+        self.assertEqual(proc.returncode, 2)
+        self.assertFalse(events[-1]["ok"])
+        self.assertEqual(events[-1]["message"], "The server certificate is not trusted")
 
     def test_add_session_reports_untrusted_when_user_quits_cert_prompt(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1904,6 +2012,11 @@ class ReviewFixTest(unittest.TestCase):
         self.assertIn("nx.addPromptActive", panel)
         self.assertIn("nx.answerAdd(", panel)
         self.assertIn("login.certVerify", english)
+        self.assertIn("cert.copyFingerprint", english)
+        self.assertIn("cert.noFingerprint", english)
+        self.assertIn("PromptDetailCard", panel)
+        self.assertIn("Model.parseCertDetail", panel)
+        self.assertIn("function formatFingerprint(", (ROOT / "Model.js").read_text(encoding="utf-8"))
         self.assertIn('"Canceled": "error.canceled"', model)
 
 

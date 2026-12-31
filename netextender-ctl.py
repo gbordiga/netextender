@@ -991,6 +991,9 @@ def run_nxcli_add(
     cert_prompt_at = 0
     waiting_cert = False
     active_cert_prompt = None
+    active_cert_allows_trust = False
+    auto_viewed_cert = False
+    cert_issue_line = ""
     oversized = False
     try:
         while True:
@@ -1033,6 +1036,9 @@ def run_nxcli_add(
                     return {"ok": False, "message": "Canceled"}
                 if waiting_cert:
                     answer = str(reply.get("answer") or "").strip()
+                    if answer.lower() == "t" and not active_cert_allows_trust:
+                        quit_nxcli(pid, fd, text)
+                        return {"ok": False, "message": "The server certificate is not trusted"}
                     allowed = {
                         str(choice.get("id") or "").lower()
                         for choice in ((active_cert_prompt or {}).get("choices") or [])
@@ -1044,6 +1050,7 @@ def run_nxcli_add(
                     cert_prompt_at = len(text)
                     waiting_cert = False
                     active_cert_prompt = None
+                    active_cert_allows_trust = False
                     if answer.lower() == "q":
                         declined_cert = True
                     elif answer.lower() == "t":
@@ -1073,12 +1080,37 @@ def run_nxcli_add(
                 return {"ok": False, "message": "NetExtender is still waiting for the verification code"}
             elif "do you want to proceed" in cert_recent and (interactive or not declined_cert):
                 if interactive:
-                    prompt = classify_prompt(text[cert_prompt_at:])
-                    if prompt and prompt.get("kind") == "choice" and prompt.get("choices"):
-                        emit(prompt)
-                        waiting_cert = True
-                        active_cert_prompt = prompt
-                        deadline = time.monotonic() + LOGIN_TIMEOUT
+                    prompt_pos = cert_recent.rfind("do you want to proceed")
+                    prompt_tail = cert_recent[prompt_pos:]
+                    if "(" in prompt_tail and ")" not in prompt_tail:
+                        pass
+                    else:
+                        prompt = classify_prompt(text[cert_prompt_at:])
+                        if prompt and prompt.get("kind") == "choice" and prompt.get("choices"):
+                            if is_cert_trust_prompt(prompt):
+                                has_fp = detail_has_fingerprint(prompt.get("detail", ""))
+                                if not cert_issue_line:
+                                    cert_issue_line = extract_cert_issue_line(text[cert_prompt_at:])
+                                if not has_fp:
+                                    view_id = cert_view_choice(prompt)
+                                    if view_id and not auto_viewed_cert:
+                                        os.write(fd, (view_id + "\n").encode("utf-8"))
+                                        cert_prompt_at = len(text)
+                                        auto_viewed_cert = True
+                                        deadline = time.monotonic() + timeout
+                                        continue
+                                if cert_issue_line and cert_issue_line.lower() not in str(prompt.get("detail") or "").lower():
+                                    detail = str(prompt.get("detail") or "").strip()
+                                    prompt = dict(prompt)
+                                    prompt["detail"] = f"{cert_issue_line}\n{detail}" if detail else cert_issue_line
+                                prompt, allows_trust = gate_cert_trust_prompt(prompt)
+                                active_cert_allows_trust = allows_trust
+                            else:
+                                active_cert_allows_trust = False
+                            emit(prompt)
+                            waiting_cert = True
+                            active_cert_prompt = prompt
+                            deadline = time.monotonic() + LOGIN_TIMEOUT
                 else:
                     # Never grant blanket persistent trust automatically;
                     # non-interactive callers decline and require explicit review.
@@ -1948,6 +1980,75 @@ def passcode_menu_choice(prompt):
     return ""
 
 
+FINGERPRINT_KV_RE = re.compile(r"^\s*(sha[- ]?256|sha[- ]?1)\s*:\s*(.+)$", re.I | re.M)
+
+
+def detail_has_fingerprint(text):
+    for match in FINGERPRINT_KV_RE.finditer(str(text or "")):
+        algo = re.sub(r"[- ]", "", match.group(1).lower())
+        value = re.sub(r"[:\s]", "", match.group(2)).lower()
+        if not value or not re.fullmatch(r"[0-9a-f]+", value):
+            continue
+        if algo == "sha256" and len(value) == 64:
+            return True
+        if algo == "sha1" and len(value) == 40:
+            return True
+    return False
+
+
+def extract_cert_issue_line(text):
+    for line in (text or "").splitlines():
+        cleaned = line.strip()
+        low = cleaned.lower()
+        if low.startswith(("server certificate issue:", "certificate warning:")):
+            return clip(cleaned, 200)
+    return ""
+
+
+def is_cert_trust_prompt(prompt):
+    if not prompt or prompt.get("kind") != "choice":
+        return False
+    if "do you want to proceed" not in str(prompt.get("prompt") or "").lower():
+        return False
+    return any(
+        "trust" in str(choice.get("label") or "").lower()
+        or str(choice.get("id") or "").lower() == "t"
+        for choice in (prompt.get("choices") or [])
+    )
+
+
+def cert_view_choice(prompt):
+    if not is_cert_trust_prompt(prompt):
+        return ""
+    for choice in prompt.get("choices") or []:
+        label = str(choice.get("label") or "").lower()
+        if "view cert" in label or str(choice.get("id") or "").lower() == "v":
+            return str(choice.get("id") or "")
+    return ""
+
+
+def gate_cert_trust_prompt(prompt):
+    if not is_cert_trust_prompt(prompt):
+        return prompt, False
+    has_fp = detail_has_fingerprint(prompt.get("detail", ""))
+    gated = dict(prompt)
+    if has_fp:
+        gated["choices"] = [
+            choice
+            for choice in (prompt.get("choices") or [])
+            if str(choice.get("id") or "").lower() != "v"
+            and "view cert" not in str(choice.get("label") or "").lower()
+        ]
+        return gated, True
+    gated["choices"] = [
+        choice
+        for choice in (prompt.get("choices") or [])
+        if str(choice.get("id") or "").lower() != "t"
+        and "trust" not in str(choice.get("label") or "").lower()
+    ]
+    return gated, False
+
+
 def extract_choice_detail(preceding_text, prompt_window):
     blob = (preceding_text or "").strip()
     lower = f"{blob}\n{prompt_window or ''}".lower()
@@ -1958,6 +2059,10 @@ def extract_choice_detail(preceding_text, prompt_window):
     if cert_start >= 0:
         cert_lines = blob[cert_start:].splitlines()
         summary = []
+        fingerprints = []
+        issue_line = extract_cert_issue_line(blob[:cert_start])
+        if issue_line:
+            summary.append(issue_line)
         i = 0
         while i < len(cert_lines):
             text = cert_lines[i].strip()
@@ -1975,10 +2080,13 @@ def extract_choice_detail(preceding_text, prompt_window):
                         break
                 joined = re.sub(r":\s+", ":", "".join(parts[1:])) if len(parts) > 1 else ""
                 line = (parts[0] + joined) if joined else parts[0]
-                summary.append(clip(re.sub(r"\s+", " ", line), 140))
+                fingerprints.append(clip(re.sub(r"\s+", " ", line), 140))
             i += 1
-        if summary:
-            return clip("\n".join(summary), 700)
+        if summary or fingerprints:
+            body = clip("\n".join(summary), 600)
+            if fingerprints:
+                return "\n".join([body, *fingerprints]) if body else "\n".join(fingerprints)
+            return body
     kept = []
     for line in blob.splitlines():
         text = line.strip()

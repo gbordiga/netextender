@@ -259,7 +259,7 @@ Item {
     if (parsed.event === "prompt") {
       loginKind = String(parsed.kind || "")
       loginPrompt = Model.plainText(parsed.prompt, 180)
-      loginDetail = Model.plainText(parsed.detail, 700)
+      loginDetail = Model.plainText(parsed.detail, 1200)
       loginSecret = parsed.secret === true
       loginChoices = Array.isArray(parsed.choices) ? parsed.choices.slice(0, 12) : []
       loginInfo = ""
@@ -416,7 +416,7 @@ Item {
     if (parsed.event === "prompt") {
       addWatchdog.stop()
       addPrompt = Model.plainText(parsed.prompt, 180)
-      addDetail = Model.plainText(parsed.detail, 700)
+      addDetail = Model.plainText(parsed.detail, 1200)
       addChoices = Array.isArray(parsed.choices) ? parsed.choices.slice(0, 12) : []
       addPromptActive = true
     } else if (parsed.event === "done") {

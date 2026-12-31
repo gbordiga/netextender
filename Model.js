@@ -120,6 +120,64 @@ function errorKey(message) {
   return keys[String(message || "")] || ""
 }
 
+function formatFingerprint(raw) {
+  var hex = String(raw || "").replace(/[^0-9a-fA-F]/g, "").toUpperCase()
+  if (hex === "") return String(raw || "").trim()
+  var bytes = []
+  for (var i = 0; i < hex.length; i += 2) {
+    bytes.push(hex.substring(i, Math.min(i + 2, hex.length)))
+  }
+  var lines = []
+  for (var j = 0; j < bytes.length; j += 8) {
+    lines.push(bytes.slice(j, j + 8).join(":"))
+  }
+  return lines.join("\n")
+}
+
+function parseCertDetail(text) {
+  var raw = String(text || "").replace(/\u0000/g, "").trim()
+  if (raw === "") return { warning: "", fields: [], fingerprints: [], other: [] }
+  var lines = raw.split("\n")
+  var warning = ""
+  var fields = []
+  var fingerprints = []
+  var other = []
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i].trim()
+    if (line === "") continue
+    var match = line.match(/^([^:]+?)\s*:\s*(.*)$/)
+    if (!match) {
+      other.push(line)
+      continue
+    }
+    var key = match[1].trim()
+    var val = match[2].trim()
+    var low = key.toLowerCase()
+    if (low === "server certificate issue" || low === "certificate warning") {
+      warning = val
+    } else if (low === "sha256" || low === "sha-256") {
+      var fp256 = val.replace(/\s+/g, "")
+      fingerprints.push({ label: "SHA-256", raw: fp256, formatted: formatFingerprint(fp256) })
+    } else if (low === "sha1" || low === "sha-1") {
+      var fp1 = val.replace(/\s+/g, "")
+      fingerprints.push({ label: "SHA-1", raw: fp1, formatted: formatFingerprint(fp1) })
+    } else if (
+      low === "subject" ||
+      low === "issuer" ||
+      low === "serial number" ||
+      low === "not before" ||
+      low === "not after" ||
+      low === "certificate issue to" ||
+      low === "certificate issue by"
+    ) {
+      fields.push({ key: key, value: val })
+    } else {
+      other.push(line)
+    }
+  }
+  return { warning: warning, fields: fields, fingerprints: fingerprints, other: other }
+}
+
 function tooltip(snapshot, connectedLabel, disconnectedLabel) {
   if (!snapshot || snapshot.installed === false) return disconnectedLabel
   if (snapshot.connected) {

@@ -507,6 +507,16 @@ Panel {
     return Model.plainText(label, 40)
   }
 
+  function certFieldLabel(rawKey) {
+    var low = String(rawKey || "").toLowerCase()
+    if (low === "subject" || low === "certificate issue to") return strings.t("cert.subject")
+    if (low === "issuer" || low === "certificate issue by") return strings.t("cert.issuer")
+    if (low === "serial number") return strings.t("cert.serial")
+    if (low === "not before") return strings.t("cert.notBefore")
+    if (low === "not after") return strings.t("cert.notAfter")
+    return Model.plainText(rawKey, 40)
+  }
+
   function throughputText() {
     return strings.t("status.throughputValue").arg(Model.formatBytes(root.throughput, Commons.I18n.formatNumber))
   }
@@ -1188,28 +1198,10 @@ Panel {
               wrapMode: Text.WordWrap
             }
 
-            BorderSurface {
+            PromptDetailCard {
               visible: nx.loginDetail !== ""
-              width: parent.width
-              radius: Style.cornerRadius
-              color: Style.normalFillFor(root.foreground)
-              borderSpec: Border.flat(root.foreground, Style.normalBorderWidth)
-              implicitHeight: loginDetailText.implicitHeight + Style.space(16)
-
-              Text {
-                id: loginDetailText
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.leftMargin: Style.space(10)
-                anchors.rightMargin: Style.space(10)
-                textFormat: Text.PlainText
-                text: nx.loginDetail
-                color: root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: root.styleFont.caption
-                wrapMode: Text.WrapAnywhere
-              }
+              detail: nx.loginDetail
+              copyKeyPrefix: "login-fp"
             }
 
             TextField {
@@ -1371,28 +1363,11 @@ Panel {
                 wrapMode: Text.WordWrap
               }
 
-              BorderSurface {
-                visible: nx.addDetail !== ""
-                width: parent.width
-                radius: Style.cornerRadius
-                color: Style.normalFillFor(root.foreground)
-                borderSpec: Border.flat(root.foreground, Style.normalBorderWidth)
-                implicitHeight: addCertDetailText.implicitHeight + Style.space(16)
-
-                Text {
-                  id: addCertDetailText
-                  anchors.left: parent.left
-                  anchors.right: parent.right
-                  anchors.verticalCenter: parent.verticalCenter
-                  anchors.leftMargin: Style.space(10)
-                  anchors.rightMargin: Style.space(10)
-                  textFormat: Text.PlainText
-                  text: nx.addDetail
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: root.styleFont.caption
-                  wrapMode: Text.WrapAnywhere
-                }
+              PromptDetailCard {
+                visible: nx.addDetail !== "" || nx.addPromptActive
+                detail: nx.addDetail
+                copyKeyPrefix: "add-fp"
+                warnMissingFingerprint: nx.addPromptActive
               }
 
               Column {
@@ -2056,6 +2031,199 @@ Panel {
       root.manageIndex = manageButton.rowIndex
     }
     onClicked: root.openPage(manageButton.target)
+  }
+
+  component PromptDetailCard: BorderSurface {
+    id: promptCard
+    property string detail: ""
+    property string copyKeyPrefix: "fp"
+    property bool warnMissingFingerprint: false
+    readonly property var parsed: Model.parseCertDetail(promptCard.detail)
+    width: parent ? parent.width : 0
+    radius: Style.cornerRadius
+    color: Style.normalFillFor(root.foreground)
+    borderSpec: Border.flat(promptCard.parsed.warning !== "" ? root.urgent : root.foreground, Style.normalBorderWidth)
+    implicitHeight: promptCardContent.implicitHeight + Style.space(16)
+
+    Column {
+      id: promptCardContent
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.leftMargin: Style.space(10)
+      anchors.rightMargin: Style.space(10)
+      spacing: Style.space(6)
+
+      Row {
+        visible: promptCard.parsed.warning !== ""
+        width: parent.width
+        spacing: Style.space(6)
+
+        Text {
+          textFormat: Text.PlainText
+          text: "󰀦"
+          color: root.urgent
+          font.family: root.fontFamily
+          font.pixelSize: root.styleFont.bodySmall
+        }
+
+        Text {
+          width: parent.width - Style.space(22)
+          textFormat: Text.PlainText
+          text: promptCard.parsed.warning
+          color: root.urgent
+          font.family: root.fontFamily
+          font.pixelSize: root.styleFont.caption
+          font.weight: Font.Medium
+          wrapMode: Text.WordWrap
+        }
+      }
+
+      Column {
+        visible: promptCard.parsed.fields.length > 0
+        width: parent.width
+        spacing: Style.space(3)
+
+        Repeater {
+          model: promptCard.parsed.fields
+          Item {
+            required property var modelData
+            width: promptCardContent.width
+            implicitHeight: Math.max(certFieldKey.implicitHeight, certFieldVal.implicitHeight)
+
+            Text {
+              id: certFieldKey
+              anchors.left: parent.left
+              anchors.top: parent.top
+              width: Style.space(76)
+              textFormat: Text.PlainText
+              text: root.certFieldLabel(modelData.key)
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: root.styleFont.caption
+              elide: Text.ElideRight
+            }
+
+            Text {
+              id: certFieldVal
+              anchors.left: certFieldKey.right
+              anchors.leftMargin: Style.space(6)
+              anchors.right: parent.right
+              anchors.top: parent.top
+              textFormat: Text.PlainText
+              text: Model.plainText(modelData.value, 160)
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: root.styleFont.caption
+              wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+            }
+          }
+        }
+      }
+
+      Column {
+        visible: promptCard.parsed.fingerprints.length > 0
+        width: parent.width
+        spacing: Style.space(6)
+
+        Repeater {
+          model: promptCard.parsed.fingerprints
+          BorderSurface {
+            id: fpItem
+            required property var modelData
+            readonly property string fpCopyKey: promptCard.copyKeyPrefix + ":" + String(fpItem.modelData.label || "")
+            readonly property bool copied: root.copiedKey === fpItem.fpCopyKey && fpItem.fpCopyKey !== ""
+            width: promptCardContent.width
+            radius: Style.cornerRadius
+            color: Style.normalFillFor(root.foreground)
+            borderSpec: Border.flat(root.foreground, Style.normalBorderWidth)
+            implicitHeight: fpColumn.implicitHeight + Style.space(12)
+
+            Column {
+              id: fpColumn
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              anchors.leftMargin: Style.space(8)
+              anchors.rightMargin: Style.space(6)
+              spacing: Style.space(4)
+
+              Item {
+                width: parent.width
+                implicitHeight: Math.max(fpHeaderText.implicitHeight, fpCopyBtn.implicitHeight)
+
+                Text {
+                  id: fpHeaderText
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
+                  text: String(fpItem.modelData.label || "")
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: root.styleFont.caption
+                  font.weight: Font.Medium
+                }
+
+                PanelActionButton {
+                  id: fpCopyBtn
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  iconText: fpItem.copied ? "󰄬" : "󰆏"
+                  tooltipText: fpItem.copied ? strings.t("action.copied") : strings.t("cert.copyFingerprint")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  onClicked: {
+                    if (nx.copyText(String(fpItem.modelData.raw || ""))) root._pendingCopyKey = fpItem.fpCopyKey
+                  }
+                }
+              }
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: String(fpItem.modelData.formatted || "")
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: root.styleFont.caption
+                lineHeight: 1.25
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+              }
+            }
+          }
+        }
+      }
+
+      Text {
+        visible: promptCard.warnMissingFingerprint && promptCard.parsed.fingerprints.length === 0
+        width: parent.width
+        textFormat: Text.PlainText
+        text: strings.t("cert.noFingerprint")
+        color: root.urgent
+        font.family: root.fontFamily
+        font.pixelSize: root.styleFont.caption
+        wrapMode: Text.WordWrap
+      }
+
+      Column {
+        visible: promptCard.parsed.other.length > 0
+        width: parent.width
+        spacing: Style.space(2)
+
+        Repeater {
+          model: promptCard.parsed.other
+          Text {
+            required property string modelData
+            width: promptCardContent.width
+            textFormat: Text.PlainText
+            text: Model.plainText(modelData, 180)
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: root.styleFont.caption
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+          }
+        }
+      }
+    }
   }
 
   component ErrorNotice: BorderSurface {
