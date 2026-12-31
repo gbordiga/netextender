@@ -939,6 +939,8 @@ def finish_add(text, name, server, existed, log_at, cert_warning=False, trusted_
         return result
     if "invalid server address" in lower:
         return {"ok": False, "message": "Invalid server address"}
+    if "invalid domain name" in lower:
+        return {"ok": False, "message": "Domain contains unsupported characters"}
     if "please select a domain" in lower:
         return {"ok": False, "message": "The server asked for a domain and the save timed out"}
     if "do you want to proceed" in lower or certificate_untrusted(text, server, log_since(log_at)):
@@ -1064,7 +1066,11 @@ def run_nxcli_add(
             elif "duplicated" in recent or "please input a new connection name" in recent:
                 kill_and_reap(pid)
                 return {"ok": False, "message": "That connection name already exists"}
-            elif (not answered_domain) and "please input domain name" in recent:
+            elif (not answered_domain) and (
+                "please input domain name" in recent
+                or "input domain name:" in recent
+                or "input domain:" in recent
+            ):
                 os.write(fd, (domain + "\n").encode("utf-8"))
                 answered_domain = True
             elif (not answered_domain) and "please select a domain" in recent:
